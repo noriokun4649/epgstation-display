@@ -1,0 +1,19 @@
+# ボードごとのビルド設定。tools/flash.ps1とGitHub Actionsで共用
+# EraseFlash=none: 本体に保存した設定を保持
+profiles:
+  waveshare:
+    fqbn: esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,USBMode=hwcdc,UploadMode=default,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,EraseFlash=none
+    platforms:
+      - platform: esp32:esp32 (3.3.12)
+        platform_index_url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+    libraries:
+      - LovyanGFX (1.3.2)
+      - ArduinoJson (7.4.3)
+  xiao:
+    fqbn: esp32:esp32:XIAO_ESP32S3_Plus:CDCOnBoot=default,USBMode=hwcdc,UploadMode=default,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,EraseFlash=none
+    platforms:
+      - platform: esp32:esp32 (3.3.12)
+        platform_index_url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+    libraries:
+      - LovyanGFX (1.3.2)
+      - ArduinoJson (7.4.3)

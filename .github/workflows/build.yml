@@ -1,0 +1,77 @@
+# すべてのプッシュでビルドを確認。v1.2.3 の形のタグでは、署名してリリースも作成
+# リリースには、リポジトリのSecretsに RELEASE_SIGNING_KEY が必要 (tools/release.ps1 -RegisterKey で登録)
+name: build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  ARDUINO_CLI_VERSION: 1.6.0
+  ARDUINO_CLI_SHA256: 321ee249f44c78053234fec0f36101092bc6021bf24939e15e0cc2449c5ed250
+  ARDUINO_NETWORK_CONNECTION_TIMEOUT: 600s
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        board: [waveshare, xiao]
+    env:
+      BOARD: ${{ matrix.board }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: arduino-cliの準備
+        run: |
+          file="arduino-cli_${ARDUINO_CLI_VERSION}_Linux_64bit.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" "https://github.com/arduino/arduino-cli/releases/download/v${ARDUINO_CLI_VERSION}/$file"
+          echo "$ARDUINO_CLI_SHA256  $RUNNER_TEMP/$file" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/bin" arduino-cli
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: ビルド
+        run: |
+          arduino-cli compile --profile "$BOARD" --output-dir "$RUNNER_TEMP/out" epgstation_front_display
+          mkdir firmware
+          cp "$RUNNER_TEMP/out/epgstation_front_display.ino.bin" "firmware/$BOARD.bin"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware-${{ matrix.board }}
+          path: firmware/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: firmware-*
+          path: firmware
+          merge-multiple: true
+      - name: 署名
+        shell: pwsh
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: ./tools/release.ps1 -FirmwareDir firmware -OutputDir release -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY
+      - name: リリースの作成
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes release/* THIRD_PARTY_LICENSES.txt

@@ -1,0 +1,4 @@
+.pio/
+.vscode/
+epgstation_front_display/build/
+tools/ota*.local.json
