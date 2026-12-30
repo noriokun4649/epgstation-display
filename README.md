@@ -5,6 +5,12 @@
 1.47インチのタッチディスプレイが付いたESP32-S3の基板で動作します。
 EPGStationとMirakurunにはWi-Fiで直接接続するため、サーバー側への追加のインストールは不要です。
 
+
+https://github.com/user-attachments/assets/5ae9ca24-c88d-49cb-8b6c-148256aa6799
+
+
+
+
 ## 機能
 
 | 画面 | 内容 |
@@ -30,7 +36,7 @@ EPGStationの録画や予約を変更する機能は無し
 ## 動作環境
 
 - 次のどちらかの基板
-  - Waveshare ESP32-S3-Touch-LCD-1.47
+  - Waveshare ESP32-S3-Touch-LCD-1.47  
     ※技適特例申請必須(180日のみ) Seeedをおすすめします
   - Seeed XIAO 1.47インチ タッチディスプレイ(ESP32-S3 Plus)
 - EPGStation v3(動作確認は v3.0.0-beta4)
