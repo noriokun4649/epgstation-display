@@ -7,10 +7,11 @@
 #include "base.h"
 
 namespace ui {
-inline void bar(LGFX_Sprite& g, int x, int y, int w, int h, float p, uint32_t color) {
+// restは、pより先の部分の色
+inline void bar(LGFX_Sprite& g, int x, int y, int w, int h, float p, uint32_t color, uint32_t rest = OFF) {
   constexpr int PITCH = 7, CELL_W = 5;
   const int n = w / PITCH, lit = (int)std::lround(p * n);
-  for (int i = 0; i < n; ++i) g.fillRect(x + i * PITCH, y, CELL_W, h, colorIf(i < lit, color, OFF));
+  for (int i = 0; i < n; ++i) g.fillRect(x + i * PITCH, y, CELL_W, h, colorIf(i < lit, color, rest));
 }
 
 // 値まで伸びるバーの動き。idはバーごとの番号。画面に出たときは0から、値が大きく変わったときは今の長さから

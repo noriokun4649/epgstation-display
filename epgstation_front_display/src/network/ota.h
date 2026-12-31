@@ -60,8 +60,8 @@ inline void confirm() {
 // ビルドごとに変わる識別子
 inline std::string buildId(const esp_app_desc_t& app) { return hex(app.app_elf_sha256, sizeof app.app_elf_sha256); }
 inline std::string buildId() { return buildId(*esp_app_get_description()); }
-// 書き込みの段階。WRITINGだけ、割合 (0〜1) を渡して繰り返し通知
-enum Stage { AUTHORIZED, WRITING, VERIFIED };
+// 書き込みの段階。DOWNLOADINGとWRITINGは、割合 (0〜1) を渡して繰り返し通知。DOWNLOADINGはインターネット経由だけ
+enum Stage { AUTHORIZED, DOWNLOADING, WRITING, VERIFIED };
 using Progress = std::function<void(Stage, float)>;
 // 書き込みの結果。okは成功したかどうか
 using Result = std::function<void(bool ok, const std::string& title, const std::string& body)>;

@@ -5,9 +5,11 @@
 #include <NetworkClientSecure.h>
 #include <Update.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/sha256.h>
 #include <atomic>
+#include <memory>
 #include <vector>
 #include "../device/board.h"
 #include "../model/release_key.h"
@@ -27,7 +29,8 @@ class Downloader {
   std::atomic<int> job_{NONE};
   std::atomic<bool> finished_{false};
   std::atomic<uint32_t> version_{1};
-  std::atomic<int> received_{0};
+  std::atomic<int> received_{0}, written_{0};
+  std::atomic<bool> writing_{false};  // 受信が終わり、書き込みに進んだか
   int total_ = 0;
   uint32_t checkedAt_ = 0, waitMs_ = FIRST_MS;
   static constexpr uint32_t FIRST_MS = 60000, RETRY_MS = 3600000, DAY_MS = 86400000;
@@ -103,9 +106,42 @@ class Downloader {
     return error;
   }
 
+  // 届いた分だけの受信。戻り値は受信した大きさ (0なら切断か時間切れ)
+  // コアのreadBytesは、続きの到着が少し遅れただけでも0を返すため不使用
+  static size_t read(NetworkClient& in, uint8_t* out, size_t size) {
+    constexpr uint32_t WAIT_MS = 15000, POLL_MS = 5;
+    const uint32_t start = millis();
+    while (millis() - start < WAIT_MS) {
+      const int got = in.read(out, size);
+      if (got > 0) return got;
+      if (!in.connected()) return 0;
+      vTaskDelay(pdMS_TO_TICKS(POLL_MS));
+    }
+    return 0;
+  }
+
+  // 更新情報の受信。大きすぎる場合は途中で打ち切り、読み取りの段階でエラー
+  static std::string readText(HTTPClient& http) {
+    constexpr size_t MAX_BYTES = 16384;
+    size_t limit = MAX_BYTES;
+    if (http.getSize() >= 0) limit = std::min<size_t>(limit, http.getSize());
+    std::string text(limit, '\0');
+    size_t size = 0;
+    while (size < limit) {
+      const size_t got = read(http.getStream(), (uint8_t*)&text[size], limit - size);
+      if (!got) break;
+      size += got;
+    }
+    text.resize(size);
+    return text;
+  }
+
   std::string check() {
     Release r;
-    std::string error = open(url_, [&r](HTTPClient& http) { return release::parse(http.getStream(), board::NAME, r); });
+    std::string error = open(url_, [&r](HTTPClient& http) {
+      const std::string text = readText(http);
+      return release::parse(text, board::NAME, r);
+    });
     if (error.empty() && !verify(r)) error = "署名を検証できません";
     change([&](Release& now) {
       now = r;
@@ -118,29 +154,46 @@ class Downloader {
     return error;
   }
 
-  std::string receive(HTTPClient& http, const Release& r) {
+  struct FreeMemory { void operator()(uint8_t* p) const { heap_caps_free(p); } };
+  using Image = std::unique_ptr<uint8_t, FreeMemory>;
+
+  // 全体をPSRAMに受信し、中身を照合。戻り値はエラー文 (空なら成功)
+  std::string receive(HTTPClient& http, const Release& r, uint8_t* image) {
     constexpr size_t CHUNK = 4096;
     if (http.getSize() >= 0 && http.getSize() != r.size) return "ファイルの大きさが違います";
-    if (!Update.begin(r.size)) return Update.errorString();
-    std::vector<uint8_t> buffer(CHUNK);
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
     mbedtls_sha256_starts(&sha, 0);
-    std::string error;
-    while (received_ < r.size && error.empty()) {
-      const size_t want = std::min<size_t>(CHUNK, r.size - received_);
-      const size_t got = http.getStream().readBytes(buffer.data(), want);
-      mbedtls_sha256_update(&sha, buffer.data(), got);
-      if (!got) error = "通信が切れました";
-      else if (Update.write(buffer.data(), got) != got) error = Update.errorString();
+    while (received_ < r.size) {
+      uint8_t* const to = image + received_;
+      const size_t got = read(http.getStream(), to, std::min<size_t>(CHUNK, r.size - received_));
+      if (!got) break;
+      mbedtls_sha256_update(&sha, to, got);
       received_ += got;
       vTaskDelay(1);  // 同じコアの他の処理への譲歩
     }
     uint8_t hash[SHA_BYTES];
     mbedtls_sha256_finish(&sha, hash);
     mbedtls_sha256_free(&sha);
-    if (error.empty() && ota::hex(hash, sizeof hash) != r.digest) error = "ファイルが破損しています";
-    if (!error.empty()) { Update.abort(); return error; }
+    if (received_ < r.size) return "通信が切れました";
+    if (ota::hex(hash, sizeof hash) != r.digest) return "ファイルが破損しています";
+    return "";
+  }
+
+  // 照合済みの中身の書き込み
+  std::string write(uint8_t* image, int size) {
+    constexpr int CHUNK = 4096;
+    if (!Update.begin(size)) return Update.errorString();
+    while (written_ < size) {
+      const size_t want = std::min(CHUNK, size - written_);
+      if (Update.write(image + written_, want) != want) {
+        const std::string error = Update.errorString();
+        Update.abort();
+        return error;
+      }
+      written_ += want;
+      vTaskDelay(1);
+    }
     if (!Update.end()) return Update.errorString();
     ota::remember();
     return "";
@@ -148,11 +201,15 @@ class Downloader {
 
   std::string install() {
     if (ota::pending()) return "起動の確認が終わっていません。10秒ほど待ってからやり直してください";
-    WiFi.setSleep(false);
     const Release r = release();
-    const std::string error = open(release::fileUrl(url_, r.file), [&](HTTPClient& http) { return receive(http, r); });
+    const Image image((uint8_t*)heap_caps_malloc(r.size, MALLOC_CAP_SPIRAM));
+    if (!image) return "メモリが不足しています";
+    WiFi.setSleep(false);
+    const std::string error = open(release::fileUrl(url_, r.file), [&](HTTPClient& http) { return receive(http, r, image.get()); });
     WiFi.setSleep(true);
-    return error;
+    if (!error.empty()) return error;
+    writing_ = true;
+    return write(image.get(), r.size);
   }
 
   static void run(void* arg) {
@@ -200,12 +257,16 @@ class Downloader {
   bool startInstall() {
     const Release r = release();
     if (job_ != NONE || r.state != RELEASE_FOUND) return false;
-    received_ = 0;
+    received_ = written_ = 0;
+    writing_ = false;
     total_ = r.size;
     return start(INSTALL);
   }
   bool installing() const { return job_ == INSTALL; }
-  float progress() const { return (float)received_ / std::max(total_, 1); }
+  bool writing() const { return writing_; }
+  // 受信と書き込みの進み具合 (0〜1)
+  float received() const { return (float)received_ / std::max(total_, 1); }
+  float written() const { return (float)written_ / std::max(total_, 1); }
   // 書き込みが終わったときだけtrue。errorが空なら成功
   bool finishInstall(std::string& error) {
     if (!installing() || !finished_) return false;

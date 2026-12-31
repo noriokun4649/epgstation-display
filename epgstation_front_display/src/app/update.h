@@ -10,37 +10,49 @@
 
 inline Downloader downloader;
 
-// アップデート中の表示。受信中はloop()が止まるため、段階が変わるたびに動きの最後まで描画
-inline std::string updateVersion;  // 新しい版が分かっているときの表示
+// アップデート中の表示
+inline ui::UpdateState updateState;
+inline void drawUpdating() {
+  const uint32_t now = millis();
+  seg14::glow.begin(now);
+  ui::updating(canvas, updateState, now);
+}
+
+// 最初の表示。onlineはインターネット経由かどうか
+inline void beginUpdating(const std::string& version, bool online) {
+  constexpr uint32_t SLIDE_MS = 450;
+  setFast(true);
+  updating = true;
+  lcd.setBrightness(cfg.brightness);
+  updateState = ui::UpdateState();
+  updateState.version = version;
+  updateState.online = online;
+  if (online) updateState.stage = ui::UPDATE_PREPARE;
+  animate(SLIDE_MS, [](float p) { updateState.slide = p; drawUpdating(); });
+  updateState.slide = 1;
+}
+
+// 段階と割合の反映。LAN経由の受信中はloop()が止まるため、段階が変わるたびに動きの最後まで描画
 inline void showUpdating(ota::Stage stage, float progress) {
-  constexpr uint32_t SLIDE_MS = 450, VERIFY_MS = 700, BOOT_MS = 500;
-  static ui::UpdateState u;
-  const auto draw = [] {
-    const uint32_t now = millis();
-    seg14::glow.begin(now);
-    ui::updating(canvas, u, now);
-  };
+  constexpr uint32_t VERIFY_MS = 700, BOOT_MS = 500;
+  ui::UpdateState& u = updateState;
   if (stage == ota::AUTHORIZED) {
-    setFast(true);
-    updating = true;
-    lcd.setBrightness(cfg.brightness);
-    u = ui::UpdateState();
-    u.version = updateVersion;
-    if (u.version.empty()) u.version = ota::versionLabel();
-    updateVersion.clear();
-    animate(SLIDE_MS, [&](float p) { u.slide = p; draw(); });
-    u.slide = 1;
+    beginUpdating(ota::versionLabel(), false);
+  } else if (stage == ota::DOWNLOADING) {
+    u.received = progress;
   } else if (stage == ota::WRITING) {
+    u.stage = ui::UPDATE_WRITE;
+    if (u.online) u.received = 1;
     u.written = progress;
   } else {
     u.written = 1;
     u.stage = ui::UPDATE_VERIFY;
-    animate(VERIFY_MS, [&](float p) { u.verified = p; draw(); });
+    animate(VERIFY_MS, [&](float p) { u.verified = p; drawUpdating(); });
     u.verified = 1;
     u.stage = ui::UPDATE_RESTART;
-    animate(BOOT_MS, [&](float) { draw(); });
+    animate(BOOT_MS, [](float) { drawUpdating(); });
   }
-  draw();
+  drawUpdating();
   canvas.pushSprite(0, 0);
 }
 
@@ -49,8 +61,7 @@ inline void pressUpdate() {
   if (WiFi.status() != WL_CONNECTED) { downloader.reject("Wi-Fiに接続していません"); return; }
   const Release r = downloader.release();
   if (r.state != RELEASE_FOUND) { downloader.check(cfg.updateSource()); return; }
-  updateVersion = std::string("v") + APP_VERSION + " → v" + r.version;
-  showUpdating(ota::AUTHORIZED, 0);
+  beginUpdating(std::string("v") + APP_VERSION + " → v" + r.version, true);
   if (!downloader.startInstall()) updating = false;
 }
 
@@ -70,7 +81,8 @@ inline bool serveInstall() {
   if (!downloader.installing()) return false;
   std::string error;
   if (!downloader.finishInstall(error)) {
-    showUpdating(ota::WRITING, downloader.progress());
+    if (downloader.writing()) showUpdating(ota::WRITING, downloader.written());
+    else showUpdating(ota::DOWNLOADING, downloader.received());
     return true;
   }
   if (error.empty()) {

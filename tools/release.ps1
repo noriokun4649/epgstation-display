@@ -88,6 +88,8 @@ function New-Signer([string]$Private) {
 
 function Register-Secret {
   if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'GitHub CLI (gh) が見つかりません' }
+  # 既定のUTF-8では、ghに渡す鍵の先頭にBOMが混入
+  [Console]::InputEncoding = $Utf8
   Get-PrivateKey | gh secret set $SecretName
   if ($LASTEXITCODE -ne 0) { throw '登録に失敗しました。リポジトリの作成とghのログインを確認してください' }
 }

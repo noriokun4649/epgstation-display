@@ -243,6 +243,7 @@ void loop() {
       break;
     default: break;
   }
+  if (downloader.installing()) return;  // アップデート画面から元の画面への一瞬の切り替わりの防止
   constexpr uint32_t RETURN_MS = 30000, WEB_RETURN_MS = 180000;
   uint32_t returnMs = RETURN_MS;
   if (view.page == ui::WEB || view.page == ui::UPDATE || view.page == ui::TVTEST) returnMs = WEB_RETURN_MS;
