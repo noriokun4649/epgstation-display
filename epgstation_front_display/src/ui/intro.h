@@ -1,5 +1,5 @@
 #pragma once
-// 起動後の接続の演出。3つのユニットが順に起動し、そろった後に前面の各項目を順に表示
+// 起動後と切断後の接続の演出。3つのユニットが順に起動し、そろった後に前面の各項目を順に表示
 #include <LovyanGFX.hpp>
 #include <algorithm>
 #include <string>
@@ -7,18 +7,24 @@
 #include "../model/state.h"
 #include "base.h"
 #include "unit.h"
+#include "units.h"
 
 namespace ui {
 class FrontIntro {
+ public:
   enum Unit { WIFI, CLOCK, EPG, UNITS };
+
+ private:
+  static constexpr uint32_t FAIL_MS = 20000;  // 段階が進まないときに、異常と判定するまでの時間
   static constexpr uint32_t WIPE_MS = 700, WIPE_STEP_MS = 300;
-  static constexpr uint32_t CLOSE_MS = 420, CLOSE_STEP_MS = 160;                  // ユニットが閉じる時間と、間隔
-  static constexpr uint32_t CLOSED_MS = CLOSE_STEP_MS * (UNITS - 1) + CLOSE_MS;  // 全部閉じるまで
   int stage_ = -1;
   uint32_t start_ = 0;  // 終了の演出の開始時刻
+  uint32_t since_ = 0;  // 今の段階の開始時刻
+  uint32_t openedAt_ = 0;  // ユニットが開き始めた時刻
   DotLog log_;
   std::vector<std::string> pending_;  // これからログに出す行
   bool connecting_ = false, revealing_ = false;
+  bool failed_ = false, clockFailed_ = false;
 
   // 左からp (0〜1) までを残し、続きを隠す処理
   static void wipe(LGFX_Sprite& g, const Rect& r, float p) {
@@ -29,37 +35,40 @@ class FrontIntro {
     if (p > 0) g.fillRect(x, r.y, EDGE_W, r.h, ON);
   }
 
-  // ユニット1つ。横画面は名前の下、縦画面は名前の右に状態
-  void unit(LGFX_Sprite& g, const Rect& r, int index, uint32_t ms) const {
+  // ユニットの状態。時刻は、合わないまま次の段階へ進むため別に判定
+  BootItem itemOf(int index) const {
     static constexpr const char* NAMES[UNITS] = {"WI-FI", "CLOCK", "EPGSTATION"};
-    constexpr int PAD_X = 8, NAME_Y = 5, STATUS_BOTTOM = 20, TAG_W = 14;
-    BootItem item{NAMES[index], "STANDBY", BOOT_WAIT};
-    if (index == stage_) { item.state = BOOT_RUN; item.result = "LINKING"; }
-    if (index < stage_) { item.state = BOOT_OK; item.result = "ONLINE"; }
-    if (tall(g)) { unitRow(g, r, item, ms); return; }
-    const uint32_t text = unitBody(g, r, item.state, ms);
-    dotText(g, item.name, r.x + PAD_X, r.y + NAME_Y, text);
-    dotText(g, "0" + std::to_string(index + 1), r.x + r.w - TAG_W, r.y + NAME_Y, text);
-    dotText(g, item.result, r.x + PAD_X, r.y + r.h - STATUS_BOTTOM, text, DOT_TALL);
+    if (index == CLOCK && index < stage_ && clockFailed_) return {NAMES[index], "NO SYNC", BOOT_ERROR};
+    if (index < stage_) return {NAMES[index], "ONLINE", BOOT_OK};
+    if (index > stage_) return {NAMES[index], "STANDBY", BOOT_WAIT};
+    if (failed_) return {NAMES[index], "OFFLINE", BOOT_ERROR};
+    return {NAMES[index], "LINKING", BOOT_RUN};
   }
 
-  // 英数字以外を置き換えた文字列。ドット文字にない文字の対策
-  static std::string ascii(const std::string& text) {
-    constexpr unsigned char FIRST = 0x20, LAST = 0x7E, TRAIL_MASK = 0xC0, TRAIL = 0x80;
-    std::string out;
-    for (unsigned char c : text) {
-      if (c >= FIRST && c <= LAST) out += c;
-      else if ((c & TRAIL_MASK) != TRAIL) out += '?';
+  UnitItems items() const { return {{itemOf(WIFI), itemOf(CLOCK), itemOf(EPG)}}; }
+
+  void add(const std::string& name, const std::string& value) {
+    if (!value.empty()) pending_.push_back(name + dotAscii(value));
+  }
+
+  // 異常と判定したときに追加するログ。原因は実際の応答
+  void reportFailure(const State& s) {
+    constexpr int HTTP_OK = 200;
+    if (stage_ == WIFI) {
+      add("NET> ", "LINK FAILED");
+      add("NET> ", s.link.wifiError);
+    } else {
+      std::string reason = "HTTP " + std::to_string(s.link.epgCode);
+      if (s.link.epgCode <= 0) reason = "NO RESPONSE";
+      if (s.link.epgCode == HTTP_OK) reason = "INVALID DATA";
+      add("EPG> ", reason);
     }
-    return out;
+    add("SYS> ", "SWIPE UP FOR SETTINGS");
   }
 
   // 段階が進んだときに追加するログ。すべて実際の値で、不明な項目は省略
   void report(int stage, const State& s, int64_t now) {
     const Link& link = s.link;
-    const auto add = [this](const std::string& name, const std::string& value) {
-      if (!value.empty()) pending_.push_back(name + ascii(value));
-    };
     const auto count = [](size_t n, const char* unit) { return std::to_string(n) + unit; };
     if (stage == WIFI) {
       add("NET> SSID ", link.ssid);
@@ -75,8 +84,12 @@ class FrontIntro {
       struct tm m;
       localtime_r(&seconds, &m);
       strftime(clock, sizeof clock, "%Y-%m-%d %H:%M:%S", &m);
-      add("CLK> ", clock);
-      add("CLK> SOURCE ", link.clockSource);
+      if (clockFailed_) {
+        add("CLK> ", "SYNC FAILED");
+      } else {
+        add("CLK> ", clock);
+        add("CLK> SOURCE ", link.clockSource);
+      }
       add("EPG> HOST ", link.epgHost);
     } else {
       add("EPG> EPGSTATION ", link.epgVersion);
@@ -85,7 +98,7 @@ class FrontIntro {
       add("TVR> MIRAKURUN ", link.mirakurunVersion);
       if (!s.tuners.empty()) add("TVR> ", count(s.tuners.size(), " TUNERS"));
       if (!s.disks.empty()) add("DSK> ", count(s.disks.size(), " DISKS"));
-      add("SYS> ", "ALL SYSTEMS ONLINE");
+      if (clockFailed_) add("SYS> ", "ONLINE WITHOUT CLOCK"); else add("SYS> ", "ALL SYSTEMS ONLINE");
     }
   }
 
@@ -98,43 +111,42 @@ class FrontIntro {
     pending_.erase(pending_.begin());
   }
 
-  static Rect unitRect(bool portrait, int i) {
-    constexpr int WIDE_X = 8, WIDE_Y = 77, WIDE_W = 98, WIDE_H = 37, WIDE_PITCH = 103;
-    constexpr int TALL_X = 10, TALL_Y = 157, TALL_W = 152, TALL_H = 25, TALL_PITCH = 27;
-    if (portrait) return {TALL_X, TALL_Y + i * TALL_PITCH, TALL_W, TALL_H};
-    return {WIDE_X + i * WIDE_PITCH, WIDE_Y, WIDE_W, WIDE_H};
-  }
-  static Rect logRect(bool portrait) {
-    constexpr Rect WIDE = {8, 141, 304, 30}, TALL = {10, 276, 160, 40};
-    if (portrait) return TALL;
-    return WIDE;
-  }
-
-  // 接続中の表示の終了。ユニットは順番に閉じ、ログは古い行から消去
-  void close(LGFX_Sprite& g, uint32_t ms, float passed) const {
-    for (int i = 0; i < UNITS; ++i) {
-      const Rect r = unitRect(tall(g), i);
-      const float progress = (passed - i * CLOSE_STEP_MS) / CLOSE_MS;
-      if (progress > 0) closeUnit(g, r, ON, progress); else unit(g, r, i, ms);
-    }
-    Rect area = logRect(tall(g));
-    area.h *= std::max(1 - passed / CLOSED_MS, 0.f);
-    dotLog(g, area, log_, ms);
-  }
-
  public:
-  bool active() const { return revealing_ || connecting_; }
+  // 段階は、済んだユニットの数
+  static int stageOf(const State& s) { return s.wifi + (s.wifi && s.timeReady) + s.epgOk; }
+  static bool linking(const State& s) { return !s.loaded || s.offline; }
+  bool failed() const { return failed_; }
+  // 異常の表示中は動きがないため、ログを出し終えた後は対象外
+  bool active() const { return revealing_ || (connecting_ && !(failed_ && pending_.empty())); }
 
-  // 接続中の画面。段階は、済んだユニットの数
-  void connect(LGFX_Sprite& g, const State& s, int64_t now, uint32_t ms) {
-    const int stage = s.wifi + (s.wifi && s.timeReady) + s.epgOk;
+  // 接続の段階の更新
+  void advance(const State& s, int64_t now, bool timeOk, uint32_t ms) {
+    const int stage = stageOf(s);
+    clockFailed_ = stage > CLOCK && !timeOk;
+    if (!connecting_) openedAt_ = ms;
+    if (!connecting_ || stage < stage_) {  // 起動後の最初の接続、または切断
+      log_ = DotLog();
+      pending_.clear();
+      stage_ = stage - 1;
+    }
+    if (stage != stage_) {
+      since_ = ms;
+      failed_ = false;
+    }
     for (; stage_ < stage; report(stage_, s, now)) ++stage_;
-    stage_ = stage;
+    if (!failed_ && stage_ < UNITS && ms - since_ > FAIL_MS) {
+      failed_ = true;
+      reportFailure(s);
+    }
     feed(ms);
     connecting_ = true;
-    moving = true;
-    for (int i = 0; i < UNITS; ++i) unit(g, unitRect(tall(g), i), i, ms);
-    dotLog(g, logRect(tall(g)), log_, ms);
+    revealing_ = false;
+  }
+
+  // 接続中の画面
+  void connect(LGFX_Sprite& g, uint32_t ms) const {
+    if (active()) moving = true;
+    unitPanel(g, items(), log_, ms, ms - openedAt_);
   }
 
   // 接続を終えた後の、ユニットの終了と各項目の順番の表示
@@ -148,12 +160,12 @@ class FrontIntro {
       start_ = ms;
     }
     if (!revealing_) return;
-    const float passed = ms - start_, opened = passed - CLOSED_MS;
-    const Rect* items = WIDE;
-    if (tall(g)) items = TALL;
+    const float passed = ms - start_, opened = passed - UNITS_CLOSED_MS;
+    const Rect* areas = WIDE;
+    if (tall(g)) areas = TALL;
     moving = true;
-    for (int i = 0; i < ITEMS; ++i) wipe(g, items[i], (opened - i * WIPE_STEP_MS) / WIPE_MS);
-    if (opened < 0) close(g, ms, passed);
+    for (int i = 0; i < ITEMS; ++i) wipe(g, areas[i], (opened - i * WIPE_STEP_MS) / WIPE_MS);
+    if (opened < 0) unitPanel(g, items(), log_, ms, UNITS_OPENED_MS, passed);
     revealing_ = opened < (float)((ITEMS - 1) * WIPE_STEP_MS + WIPE_MS);
   }
 };

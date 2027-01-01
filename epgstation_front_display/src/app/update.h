@@ -53,13 +53,14 @@ inline void showUpdating(ota::Stage stage, float progress) {
     animate(BOOT_MS, [](float) { drawUpdating(); });
   }
   drawUpdating();
-  canvas.pushSprite(0, 0);
+  present();
 }
 
 // アップデート画面のボタン。新しい版があれば書き込み、なければ確認
 inline void pressUpdate() {
   if (WiFi.status() != WL_CONNECTED) { downloader.reject("Wi-Fiに接続していません"); return; }
   const Release r = downloader.release();
+  setFast(true);  // 暗号の計算の時間を短縮
   if (r.state != RELEASE_FOUND) { downloader.check(cfg.updateSource()); return; }
   beginUpdating(std::string("v") + APP_VERSION + " → v" + r.version, true);
   if (!downloader.startInstall()) updating = false;
@@ -73,7 +74,7 @@ inline void showResult(bool ok, const std::string& title, const std::string& bod
   notifier.add(n);
   lcd.setBrightness(cfg.brightness);
   ui::notice(canvas, n, 0);
-  canvas.pushSprite(0, 0);
+  present();
 }
 
 // インターネット経由の書き込みの進行。書き込み中はtrue

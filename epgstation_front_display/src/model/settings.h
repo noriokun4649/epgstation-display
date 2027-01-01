@@ -215,6 +215,9 @@ ul{padding-left:20px}
 .r{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:340px;margin:16px auto}.r .p{min-height:76px;font-size:20px}.p{touch-action:manipulation;cursor:pointer}.b{display:block;text-align:center;padding:13px;border:1px solid #55807a;border-radius:8px;text-decoration:none}
 summary{padding:12px 0;cursor:pointer}#tn{font-size:18px;margin:4px 0}
 .k{background:#12403a;border-radius:8px;padding:12px;margin:12px 0}select{box-sizing:border-box;width:100%;padding:12px;font-size:16px;color:#fff;background:#152624;border:1px solid #55807a;border-radius:8px}input[type=range]{padding:12px 0!important;accent-color:#52ffd8}a{color:#52ffd8}
+.s{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:20px 0 10px}.s b{padding:10px 12px;font:600 13px/1.4 ui-monospace,monospace;background:#152624;color:#a3c4bd;clip-path:polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px);animation:on .3s forwards}
+.s b:nth-child(2){animation-delay:1.8s}.s b:nth-child(3){animation-delay:2.5s}@keyframes on{to{background:#52ffd8;color:#04211b}}
+.m{height:12px;margin:0 0 20px;background:repeating-linear-gradient(90deg,#52ffd8 0 6px,transparent 6px 9px);animation:grow 20s linear both}@keyframes grow{from{width:0}to{width:100%}}
 .e{background:#4a1a16;border-radius:8px;padding:12px;margin:12px 0}#st{display:none}
 </style><main>)" + body + "</main></html>";
 }
@@ -317,8 +320,27 @@ document.querySelectorAll('[name=ipmode]').forEach(function(r){r.onchange=m});m(
   return shell(b);
 }
 
+// 保存後の進み具合。本体の再起動の画面と同じ並び
+inline std::string restartSteps() {
+  return "<h1>保存しました</h1><div class=\"s\" aria-hidden=\"true\"><b>CONFIG<br>SAVED</b><b>LINK<br>CLOSED</b><b>SYSTEM<br>REBOOT</b></div>"
+         "<div class=\"m\" aria-hidden=\"true\"></div>";
+}
+
+// 設定モードでの保存後
 inline std::string saved() {
-  return shell("<h1>保存しました</h1><p>本体が再起動します。スマホのWi-Fiを、元の接続先に戻してください。</p>"
+  return shell(restartSteps() + "<p>本体が再起動します。スマホのWi-Fiを、元の接続先に戻してください。</p>"
                "<p>接続できないときは、本体の「設定」画面から設定し直してください。</p>");
+}
+
+// 通常動作中の保存後。本体の応答が戻ったら自動で表示
+inline std::string restarting() {
+  return restartSteps() + R"(<p id="m" role="status">本体が再起動しています。終わると自動で開きます。</p><p><a href="/">リモコンを開く</a></p><script>
+var FIRST_MS=8000,RETRY_MS=2000,WAIT_MS=3000,LIMIT_MS=60000,start=Date.now();
+function retry(){if(Date.now()-start<LIMIT_MS){setTimeout(probe,RETRY_MS);return}
+document.getElementById('m').textContent='本体につながりません。IPアドレスが変わった場合は、本体の「ブラウザで設定」のQRから開いてください。'}
+function probe(){var c=new AbortController(),t=setTimeout(function(){c.abort()},WAIT_MS);
+fetch('/',{cache:'no-store',signal:c.signal}).then(function(r){clearTimeout(t);if(r.ok)location.replace('/');else retry()}).catch(function(){clearTimeout(t);retry()})}
+setTimeout(probe,FIRST_MS);
+</script>)";
 }
 }  // namespace setup_page

@@ -7,10 +7,13 @@
 #include <driver/sdmmc_host.h>
 #include <sdmmc_cmd.h>
 #include <LovyanGFX.hpp>
+#include "log.h"
 
 namespace board {
 #ifdef ARDUINO_XIAO_ESP32S3_PLUS
-constexpr const char* NAME = "xiao";
+constexpr const char* NAME = "xiao", *TITLE = "Seeed XIAO 1.47";
+constexpr const char* CERTIFICATION = "タップで表示";
+constexpr const char* CERTIFICATION_NUMBER = "222-257138";  // 搭載モジュール (XIAO ESP32-S3 Plus) に印字された番号
 constexpr int LCD_SCLK = 7, LCD_MOSI = 9, LCD_CS = 3, LCD_DC = 4, LCD_RST = 13, LCD_BL = 12;
 constexpr int I2C_SDA = 5, I2C_SCL = 6;
 constexpr int SD_CS = 43;               // 液晶とSPIを共用。使わない間はHIGH
@@ -21,7 +24,9 @@ constexpr int TP_PINS[2] = {-1, -1};
 constexpr bool INVERT = false, RGB_ORDER = false;
 constexpr int BUTTON_NEXT = 11, BUTTON_BACK = 42;  // USR1、USR2
 #else
-constexpr const char* NAME = "waveshare";
+constexpr const char* NAME = "waveshare", *TITLE = "Waveshare 1.47";
+constexpr const char* CERTIFICATION = "なし (特例の届出が必要)";
+constexpr const char* CERTIFICATION_NUMBER = "";
 constexpr int LCD_SCLK = 38, LCD_MOSI = 39, LCD_CS = 21, LCD_DC = 45, LCD_RST = 40, LCD_BL = 46;
 constexpr int I2C_SDA = 42, I2C_SCL = 41;
 // 公式サンプル間でRSTとINTの番号が逆のため、両方を試して判別
@@ -212,7 +217,7 @@ class Touch {
       const bool wasReset = !readReg(REG_ID, id, sizeof id);
       pinMode(rst, INPUT_PULLUP); delay(BOOT_MS);
       ok_ = wasReset && readReg(REG_ID, id, sizeof id);
-      if (ok_) Serial.printf("[touch] OK RST=GPIO%d ID=%02X%02X%02X\n", rst, id[0], id[1], id[2]);
+      LOG("[touch] ok=%d RST=GPIO%d ID=%02X%02X%02X\n", ok_, rst, id[0], id[1], id[2]);
     }
     if (!ok_) { uint8_t id[ID_BYTES]; ok_ = readReg(REG_ID, id, sizeof id); }  // リセットなしで動いている場合
     return ok_;

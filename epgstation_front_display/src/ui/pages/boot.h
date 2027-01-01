@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <string>
 #include <vector>
 #include "../bar.h"
@@ -12,6 +11,7 @@
 #include "../digits.h"
 #include "../front_layout.h"
 #include "../seg14.h"
+#include "../title.h"
 #include "../unit.h"
 
 namespace ui {
@@ -40,16 +40,8 @@ inline void lampTest(LGFX_Sprite& g, float progress) {
 
 // 中央の大きな文字から、起動画面の見出しへの移動 (progress: 0〜1)
 inline void bootTitle(LGFX_Sprite& g, const char* s, float progress) {
-  const BigText from = bigText(g);
-  const FrontLayout& l = frontLayout(tall(g));
-  const float rate = ease(progress);
-  const auto between = [&](float a, float b) { return a + (b - a) * rate; };
-  const int n = strlen(s);
-  const float x = between((g.width() - from.width(n)) / 2, l.channel.x), y = between((g.height() - from.h) / 2, l.channel.y);
-  for (int i = 0; i < n; ++i)
-    seg14::draw(g, x + i * between(from.pitch, l.channelPitch), y, between(from.w, SEG_W), between(from.h, SEG_H), s[i], ON, OFF);
+  movingTitle(g, s, headline(tall(g)), progress);
 }
-
 
 // 検査の項目を順番に閉じる時間 (ms)
 constexpr uint32_t BOOT_CLOSE_MS = 340, BOOT_CLOSE_STEP_MS = 75;
@@ -58,7 +50,6 @@ inline uint32_t bootClosedMs(size_t items) { return BOOT_CLOSE_STEP_MS * (items 
 // 起動時の検査の一覧と進み具合 (0〜1)。closingは項目を閉じ始めてからの時間 (ms)、slideはバーが前面の位置へ移る割合
 inline void boot(LGFX_Sprite& g, const std::string& version, const std::vector<BootItem>& items, const DotLog& log,
                  float progress, const std::string& title, uint32_t ms, float closing = 0, float slide = 0) {
-  constexpr int TITLE_CELLS = 5;
   const FrontLayout& front = frontLayout(tall(g));
   BootLayout l = BOOT_WIDE;
   if (tall(g)) l = BOOT_TALL;

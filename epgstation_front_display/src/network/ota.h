@@ -10,10 +10,11 @@
 #include <esp_app_desc.h>
 #include <esp_ota_ops.h>
 #include <esp_system.h>
-#include <mbedtls/md.h>
 #include <functional>
 #include "../device/board.h"
+#include "../device/log.h"
 #include "../model/stamp.h"
+#include "crypto.h"
 #include "portal.h"
 #include "../model/version.h"
 
@@ -87,7 +88,7 @@ class Updater {
 
   WebServer& web_;
   std::string key_, nonce_, digest_, error_;
-  mbedtls_md_context_t sha_;
+  crypto::Sha256 sha_;
   bool enabled_ = false, started_ = false, writing_ = false, done_ = false;
   uint32_t shownAt_ = 0;  // 進み具合を最後に通知した時刻
   uint32_t doneAt_ = 0, startedAt_ = 0;
@@ -97,21 +98,23 @@ class Updater {
   std::string expected_, from_, fromLabel_;  // 前回の書き込みの記録: 新しい版、前の版、前の版の表示名
 
   std::string sign(const std::string& text) const {
-    uint8_t out[SHA_BYTES];
-    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t*)key_.data(), key_.size(),
-                    (const uint8_t*)text.data(), text.size(), out);
-    return hex(out, sizeof out);
+    crypto::Digest out;
+    if (!crypto::hmacSha256(key_, text, out)) return "";
+    return hex(out.data(), out.size());
   }
 
-  // uptimeは稼働時間 (秒)、resetは直前の再起動の理由 (esp_reset_reason_t)
   void info() {
-    constexpr uint32_t MS_PER_SEC = 1000;
     nonce_ = randomHex();
     std::string body = "{\"app\":\"" + std::string(HOST) + "\",\"version\":\"" +
                        buildId() + "\",\"confirmed\":";
     if (pending()) body += "false"; else body += "true";
-    body += ",\"board\":\"" + std::string(board::NAME) + "\",\"label\":\"" + versionLabel() + "\",\"uptime\":" + std::to_string(millis() / MS_PER_SEC) +
-            ",\"reset\":" + std::to_string(esp_reset_reason()) + ",\"heap\":" + std::to_string(ESP.getFreeHeap()) + ",\"nonce\":\"" + nonce_ + "\"}";
+    body += ",\"board\":\"" + std::string(board::NAME) + "\",\"label\":\"" + versionLabel() + "\",\"nonce\":\"" + nonce_ + "\"";
+#ifdef DEBUG_LOG
+    // uptimeは稼働時間 (ミリ秒)、resetは直前の再起動の理由 (esp_reset_reason_t)
+    body += ",\"uptime\":" + std::to_string(millis()) + ",\"reset\":" + std::to_string(esp_reset_reason()) +
+            ",\"heap\":" + std::to_string(ESP.getFreeHeap());
+#endif
+    body += "}";
     web_.send(HTTP_CODE_OK, "application/json", body.c_str());
   }
 
@@ -121,7 +124,7 @@ class Updater {
     writing_ = false;
     if (!error_.empty()) return;  // 結果は1回の書き込みにつき1つ
     error_ = message;
-    Serial.printf("[ota] %s: %s\n", title, message.c_str());
+    LOG("[ota] %s: %s\n", title, message.c_str());
     result_(false, title, message + "。現在のバージョン: " + versionLabel());
   }
   void fail(const std::string& message) { stop("アップデート失敗", message); }
@@ -158,14 +161,14 @@ class Updater {
     if (!same(sign(nonce + digest_), auth)) { reject("鍵が違います"); return; }
     if (!Update.begin(web_.clientContentLength())) { fail(Update.errorString()); return; }
     writing_ = true;
-    mbedtls_md_starts(&sha_);
+    sha_.start();
     WiFi.setSleep(false);
     progress_(AUTHORIZED, 0);
   }
 
   void write(HTTPRaw& raw) {
     if (!writing_) return;
-    mbedtls_md_update(&sha_, raw.buf, raw.currentSize);
+    sha_.update(raw.buf, raw.currentSize);
     if (Update.write(raw.buf, raw.currentSize) != raw.currentSize) { fail(Update.errorString()); return; }
     constexpr uint32_t SHOW_MS = 100;  // 描画で受信を遅らせないための間隔
     if (millis() - shownAt_ < SHOW_MS) return;
@@ -175,9 +178,8 @@ class Updater {
 
   void end() {
     if (!writing_) return;
-    uint8_t out[SHA_BYTES];
-    mbedtls_md_finish(&sha_, out);
-    if (!same(hex(out, sizeof out), digest_)) { fail("ファイルが破損しています"); return; }
+    crypto::Digest out;
+    if (!sha_.finish(out) || !same(hex(out.data(), out.size()), digest_)) { fail("ファイルが破損しています"); return; }
     if (!Update.end()) { fail(Update.errorString()); return; }
     writing_ = false;
     remember();
@@ -224,8 +226,6 @@ class Updater {
   void start(bool enabled) {
     enabled_ = enabled;
     key_ = store::secret("otakey", randomHex());
-    mbedtls_md_init(&sha_);
-    mbedtls_md_setup(&sha_, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0);
     web_.on("/info", HTTP_GET, [this] { info(); });
     web_.on("/update", HTTP_POST, [this] { reply(); }, [this] { receive(); });
     recall();

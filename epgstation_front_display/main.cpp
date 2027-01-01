@@ -9,9 +9,12 @@
 #include "src/app/boot.h"
 #include "src/app/card.h"
 #include "src/app/connecting.h"
+#include "src/app/device_info.h"
 #include "src/app/input.h"
 #include "src/app/notices.h"
+#include "src/app/restart.h"
 #include "src/app/screen.h"
+#include "src/app/setup_hold.h"
 #include "src/app/setup_mode.h"
 #include "src/app/update.h"
 #include "src/model/stamp.h"
@@ -89,7 +92,7 @@ static void serveWeb(ota::Updater& updater, WebUi& web) {
 
 static void pressSetting(ui::Button b, ui::View& view) {
   if (b == ui::B_PHONE) {
-    if (WiFi.status() != WL_CONNECTED) enterSetup();
+    if (WiFi.status() != WL_CONNECTED) enterSetup({});
     view.open(ui::WEB);
     return;
   }
@@ -104,6 +107,28 @@ static void pressSetting(ui::Button b, ui::View& view) {
   if (b == ui::B_SCROLL) cfg.scroll = (cfg.scroll + 1) % SCROLL_COUNT;
   if (b == ui::B_BRIGHT) raiseBrightness();
   if (b != ui::B_NONE) store::save(cfg);
+}
+
+// 初期化の画面の操作。確認の後に消去
+static void pressReset(ui::View& view) {
+  const ui::ResetPress press = ui::hitReset(tapX, tapY, portrait(), view.confirming);
+  if (press == ui::RESET_START) view.confirming = true;
+  if (press == ui::RESET_CANCEL) view.confirming = false;
+  if (press != ui::RESET_ERASE) return;
+  if (store::eraseAll()) restartErased();
+  view.confirming = false;
+  notify("初期化できませんでした", "もう一度お試しください");
+}
+
+// 設定画面のタブの操作。タブが押されたらtrue
+static bool pressSettingsTab(ui::View& view) {
+  const bool settings = view.page == ui::SETTINGS || view.page == ui::INFO || view.page == ui::RESET ||
+                        view.page == ui::CERTIFICATION;
+  if (!settings) return false;
+  const int tab = ui::hitTab(ui::settingsTabs(portrait()), tapX, tapY);
+  if (tab < 0) return false;
+  view.open(ui::SETTINGS_PAGES[tab]);
+  return true;
 }
 
 void loop() {
@@ -153,7 +178,9 @@ void loop() {
       cfg.nightEnd = n.nightEnd;
       if (rotated) applyRotation();
       lastOp = millis();
+      notify("設定を反映しました", "ブラウザからの変更");
     };
+    web.onRestart = [] { restartSaved({}, [] { server.handleClient(); }); };
   }
   if (serveInstall()) return;
   serveWeb(updater, web);
@@ -185,19 +212,10 @@ void loop() {
   Action a = readTouch(ms, touched, &s);
   if (dragging) lastOp = ms;
   else if (view.glide.active() && !view.drag(view.glide.advance(ms), s, listRowH(view))) view.glide = ui::Glide();
-  if (a == NONE) a = readButton(ms);
-  // タッチが使えないときの予備: BOOTの長押し(SETUP_HOLD_MS)で設定モード
-  constexpr uint32_t SETUP_HOLD_MS = 5000;
-  static uint32_t bootDown = 0;
-  const auto setupPressed = [] { return buttons[0].pressed() || buttons[1].pressed(); };
-  if (setupPressed()) {
-    if (!bootDown) bootDown = stamp(ms);
-    else if (ms - bootDown > SETUP_HOLD_MS) {
-      show("SETUP", SETUP_SHOW_MS);
-      while (setupPressed()) delay(LOOP_MS);  // 離すまで待機
-      enterSetup();
-    }
-  } else bootDown = 0;
+  const bool touchUsed = a != NONE;
+  if (!touchUsed) a = readButton(ms);
+  // タッチが使えないときの予備: BOOTの長押しで設定モード
+  if (watchSetupHold(ms)) { lastOp = millis(); return; }
   if (a != NONE) lastOp = ms;
   if (a != NONE && screenOff) {         // 消灯中は、画面の点灯のみ
     if (a == HOLD && lightOff) {        // 長押しで消した後の長押しは、一番暗い段から
@@ -216,8 +234,8 @@ void loop() {
     a = NONE;
   }
   switch (a) {
-    case HOLD:                           // 1段ずつ明るく変更 (最大の次は消灯)
-      if (cfg.brightness >= *std::rbegin(LIGHT_STEPS)) { lightOff = true; break; }
+    case HOLD:                           // 1段ずつ明るく変更。最大の次は、タッチなら消灯、ボタンなら一番暗い段
+      if (touchUsed && cfg.brightness >= *std::rbegin(LIGHT_STEPS)) { lightOff = true; break; }
       raiseBrightness();
       store::save(cfg);
       break;
@@ -226,18 +244,28 @@ void loop() {
     case UP:    view.swipe(+1, s, fromEdge(a)); break;
     case DOWN:  view.swipe(-1, s, fromEdge(a)); break;
     case TAP:
-      if (view.page == ui::SETTINGS) pressSetting(ui::hitSettings(tapX, tapY, portrait()), view);
+      if (pressSettingsTab(view)) break;
+      if (view.page == ui::RESET) pressReset(view);
+      else if (view.page == ui::INFO) {
+        const int row = ui::hitRow(view, ui::infoLayout(portrait()), tapY, ui::INFO_COUNT);
+        if (row == ui::INFO_CERTIFICATION && !s.device.certificationNumber.empty()) view.open(ui::CERTIFICATION);
+      }
+      else if (view.page == ui::SETTINGS) pressSetting(ui::hitSettings(tapX, tapY, portrait()), view);
       else if (view.page == ui::TVTEST) {
         const int c = ui::hitTv(tapX, tapY, portrait());
         if (c == ui::TV_LIST) view.open(ui::ONAIR);
         else if (c != ui::TV_NONE) sendTv({c, 0});
-      } else if (view.page == ui::ONAIR && s.tv.enabled &&
-                 ui::hitList(view, tapY, s.onAir.size(), portrait()) >= 0) {
-        // 番組を押すとTVTestで選局
-        sendTv({tvtest::TUNE, s.onAir[ui::hitList(view, tapY, s.onAir.size(), portrait())].channelId});
-        view.open(ui::TVTEST);
+      } else if (view.page == ui::ONAIR) {
+        const std::vector<Program>& programs = s.onAir[view.shownBand(s)];
+        const int band = ui::hitTab(ui::bandTabs(s, portrait()), tapX, tapY);
+        const int row = ui::hitList(view, tapY, programs.size(), portrait());
+        if (band >= 0) view.selectBand(band);
+        else if (s.tv.enabled && row >= 0) {  // 番組を押すとTVTestで選局
+          sendTv({tvtest::TUNE, programs[row].channelId});
+          view.open(ui::TVTEST);
+        }
       } else if (view.page == ui::MENU) view.open(ui::hitMenu(tapX, tapY, lcd.width(), lcd.height()));
-      else if (view.page == ui::WEB && ui::wifiButton(portrait()).has(tapX, tapY)) enterSetup();
+      else if (view.page == ui::WEB && ui::wifiButton(portrait()).has(tapX, tapY)) closeWebGuide(WiFi.localIP().toString().c_str(), s.wifi);
       else if (view.page == ui::UPDATE && ui::releaseLayout(portrait()).button.has(tapX, tapY)) pressUpdate();
       else if (view.page == ui::FRONT && s.recs.size() + s.watches.size() > 1) view.step(+1, s);
       break;
@@ -246,7 +274,8 @@ void loop() {
   if (downloader.installing()) return;  // アップデート画面から元の画面への一瞬の切り替わりの防止
   constexpr uint32_t RETURN_MS = 30000, WEB_RETURN_MS = 180000;
   uint32_t returnMs = RETURN_MS;
-  if (view.page == ui::WEB || view.page == ui::UPDATE || view.page == ui::TVTEST) returnMs = WEB_RETURN_MS;
+  if (view.page == ui::WEB || view.page == ui::UPDATE || view.page == ui::TVTEST || view.page == ui::INFO ||
+      view.page == ui::CERTIFICATION) returnMs = WEB_RETURN_MS;
   const bool keepClock = cfg.idle == IDLE_FRONT && view.page == ui::CLOCK;
   const int idlePage = ui::idlePage(cfg.idle, ms);
   if (!keepClock && view.page != idlePage && ms - lastOp > returnMs) {
@@ -271,7 +300,7 @@ void loop() {
       constexpr uint32_t BYE_MS = 1200, DARK_MS = 400;
       show("BYE", BYE_MS);
       ui::message(canvas, "   ");  // 文字だけ消してから元の画面へ
-      canvas.pushSprite(0, 0);
+      present();
       delay(DARK_MS);
     }
     wasRec = !s.recs.empty();
@@ -282,9 +311,11 @@ void loop() {
   wasOff = screenOff;
   constexpr uint32_t FAST_MS = 3000;  // 操作のあと、高速のままにする時間
   const bool active = !screenOff && (dragging || view.glide.active() || ui::clockRoll.active() || (view.page == ui::FRONT && ui::frontIntro.active()) || !seg14::glow.settled());
-  setFast(active || ms - lastOp < FAST_MS);
+  setFast(active || downloader.busy() || ms - lastOp < FAST_MS);
   static uint32_t drawnOp = 0;
   const bool changed = active || fresh || resumed || lastOp != drawnOp;
+  const bool showDevice = view.page == ui::INFO || view.page == ui::CERTIFICATION;
+  if (showDevice && (fresh || s.device.version.empty())) s.device = describeDevice();
   if (!screenOff && needsDraw(ms, changed)) {
     if (lastOp != drawnOp) ui::scrolls.restart();
     drawnOp = lastOp;
@@ -295,7 +326,7 @@ void loop() {
     ui::draw(canvas, view, s, time(nullptr), timeOk(), ms, address, cfg);
     if (note) ui::notice(canvas, *note, ms);
     if (!code.empty()) ui::code(canvas, code);
-    canvas.pushSprite(0, 0);
+    present();
   }
   if (dragging || view.glide.active()) { delay(1); return; }  // 一覧を送っている間は描画を優先
   delay(LOOP_MS);

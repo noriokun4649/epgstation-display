@@ -88,7 +88,13 @@ inline void frontTitle(LGFX_Sprite& g, const std::string& s, uint32_t ms, uint32
 inline void indicators(LGFX_Sprite& g, const FrontLayout& l, const State& s, FrontKind shown, bool blink) {
   const auto lamp = [&g](Point p, const char* label, bool on, uint32_t color) { indicator(g, p.x, p.y, label, on, color); };
   const bool warn = s.conflicts > 0 || diskLow(s);
-  const bool ready = s.loaded || blink;  // 準備が終わるまで接続の表示は点滅
+  // 接続のマークの点灯。準備が終わるまでと再接続中は点滅、すぐには戻らないときは消灯
+  const auto linked = [&](bool ok, bool lost) {
+    if (!s.loaded) return ok && blink;
+    return ok || (!lost && blink);
+  };
+  int rssi = 0;  // 切断中は、Wi-Fiのマーク全体の点滅
+  if (s.wifi) rssi = s.rssi;
   std::string count;
   if (s.recs.size() > 1) count = "x" + std::to_string(s.recs.size());
   lamp(l.rec, "●録画", !s.recs.empty(), RED);
@@ -104,21 +110,13 @@ inline void indicators(LGFX_Sprite& g, const FrontLayout& l, const State& s, Fro
   }
   lamp(l.encode, "変換", s.encoding > 0, ON);
   lamp(l.warn, "警告", warn && blink, RED);
-  tvMark(g, l.epg.x, l.epg.y, s.epgOk && ready);
-  wifiMark(g, l.wifi.x, l.wifi.y, s.wifi && ready, s.rssi);
+  tvMark(g, l.epg.x, l.epg.y, linked(s.epgOk, s.epgLost));
+  wifiMark(g, l.wifi.x, l.wifi.y, linked(s.wifi, s.wifiLost), rssi);
   if (s.card != CARD_UNKNOWN) cardMark(g, l.card.x, l.card.y, s.card == CARD_READY);
 }
 
 struct Title { std::string text; uint32_t color = MID; };
-constexpr uint32_t SLOW_MS = 30000;  // 接続の遅れを知らせるまでの時間
-inline Title frontText(const FrontItem& item, const State& s) {
-  std::string target = "Wi-Fi";
-  if (s.wifi) target = "EPGStation";
-  if (!s.epgOk) {
-    std::string text = target + "に接続できません";
-    if (!s.loaded) text += "。下から上にスワイプすると設定を開けます";
-    return {text, RED};
-  }
+inline Title frontText(const FrontItem& item) {
   const Program* p = item.program;
   if (!p) return {"予約はありません"};
   if (item.kind == F_RESERVE) return {hhmm(p->start) + " " + p->name};
@@ -131,6 +129,21 @@ inline std::string untilStart(int64_t seconds) {
   const int64_t m = std::max<int64_t>(minutes(seconds), 0);
   if (m < MAX_MINUTES) return "あと" + std::to_string(m) + "分";
   return "あと" + std::to_string(m / HOUR) + "時間";
+}
+
+// 接続の進み具合。待っている間は、次の段階までのバーに走る光
+inline void linkProgress(LGFX_Sprite& g, const FrontLayout& l, float progress, uint32_t ms) {
+  constexpr int FULL = 100;
+  const bool failed = frontIntro.failed(), complete = progress >= 1;
+  std::string state = "LINKING";
+  uint32_t color = AMBER;
+  if (complete) { state = "ONLINE"; color = ON; }
+  if (failed) { state = "ERROR"; color = RED; }
+  const float shown = barMotion.value(FRONT_BAR, progress, ms);
+  if (!failed && !complete)
+    scanBar(g, l.bar.x, l.bar.y, l.barW, FRONT_BAR_H, shown, progress + 1.f / FrontIntro::UNITS, AMBER, ms);
+  const std::string text = state + " " + std::to_string((int)std::lround(shown * FULL)) + "%";
+  dotText(g, text, l.right.x - DOT_W * (int)text.size(), l.right.y, color, DOT_TALL);
 }
 
 inline void frontProgress(LGFX_Sprite& g, const FrontLayout& l, const FrontItem& item, const State& s, int64_t now,
@@ -147,18 +160,19 @@ inline void frontProgress(LGFX_Sprite& g, const FrontLayout& l, const FrontItem&
   } else if (item.kind == F_RESERVE && timeOk) {
     right = untilStart(p->start - now);
   }
-  const uint32_t color = colorIf(item.kind == F_REC, RED, ON);
-  if (!s.loaded) {  // 接続の進み具合
-    constexpr int STEPS = 3;
-    const int done = s.wifi + (s.wifi && s.timeReady) + s.epgOk;
-    progress = (float)done / STEPS;
-    right = std::to_string(done) + "/" + std::to_string(STEPS);
+  uint32_t color = colorIf(item.kind == F_REC, RED, ON);
+  const bool linking = FrontIntro::linking(s);
+  if (linking) {  // 接続の進み具合
+    const int done = FrontIntro::stageOf(s);
+    progress = (float)done / FrontIntro::UNITS;
+    color = colorIf(frontIntro.failed(), RED, ON);
   }
   growingBar(g, FRONT_BAR, l.bar.x, l.bar.y, l.barW, FRONT_BAR_H, progress, color, ms);
+  if (linking) { linkProgress(g, l, progress, ms); return; }
   g.setTextDatum(lgfx::top_right);
   g.setTextColor(ON);
   g.drawString(right.c_str(), l.right.x, l.right.y);
-  if (!tall(g) || !p || !p->end || !s.loaded) return;
+  if (!tall(g) || !p || !p->end) return;
   constexpr int EDGE_X = 10, SUFFIX_X = 54;
   g.setTextDatum(lgfx::top_left);
   g.setTextColor(MID);
@@ -202,23 +216,27 @@ inline void front(LGFX_Sprite& g, const View& v, const State& s, int64_t now, bo
   const FrontItem item = frontItem(v, s, ms);
   const bool blink = !(now & 1);  // 点滅はすべて時計のコロンと同期
   const bool onAir = item.kind == F_REC || item.kind == F_WATCH;
+  const bool linking = FrontIntro::linking(s);
   indicators(g, l, s, item.kind, blink);
+  if (linking) frontIntro.advance(s, now, timeOk, ms);
+  const bool failed = linking && frontIntro.failed();
 
   const char* big = "READY";
   if (onAir) big = item.program->ch.c_str();
-  else if (!s.loaded) big = "WAIT";
-  seg14::text(g, l.channel.x, l.channel.y, SEG_W, SEG_H, l.channelPitch, big, CHANNEL_CELLS, ON, OFF);
+  else if (linking) big = "WAIT";
+  if (s.offline) big = "WAIT";
+  if (failed) big = "ERROR";  // 起動時の検査の異常と同じ表示
+  seg14::text(g, l.channel.x, l.channel.y, SEG_W, SEG_H, l.channelPitch, big, CHANNEL_CELLS, colorIf(failed, RED, ON), OFF);
   clockSeg(g, l.clock.x, l.clock.y, now, timeOk, ms);
 
-  const bool slow = ms > SLOW_MS;  // 接続に時間がかかっているときは、理由の表示
-  if (!s.loaded && (s.epgOk || !slow)) {
-    frontIntro.connect(g, s, now, ms);
+  if (linking) {
+    frontIntro.connect(g, ms);
     g.setFont(&font16);
     frontProgress(g, l, item, s, now, timeOk, ms);
     return;
   }
-  const Title title = frontText(item, s);
-  if (item.program && item.program->logo && s.epgOk && s.loaded) logoTitle(g, *item.program, title.text, ms, title.color, scroll);
+  const Title title = frontText(item);
+  if (item.program && item.program->logo) logoTitle(g, *item.program, title.text, ms, title.color, scroll);
   else drawTitle([&] { frontTitle(g, title.text, ms, title.color, scroll); });
   g.setFont(&font16);
   frontProgress(g, l, item, s, now, timeOk, ms);
@@ -230,6 +248,6 @@ inline void front(LGFX_Sprite& g, const View& v, const State& s, int64_t now, bo
     g.setTextColor(colorIf(d.avail < s.diskWarnBytes, RED, ON));
     g.drawString(("空き " + size(d.avail)).c_str(), l.disk.x, l.disk.y);
   }
-  if (s.loaded) frontIntro.reveal(g, ms);
+  frontIntro.reveal(g, ms);
 }
 }  // namespace ui

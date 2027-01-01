@@ -7,6 +7,7 @@
 #include <esp_heap_caps.h>
 #include <functional>
 #include "../device/board.h"
+#include "../device/log.h"
 #include "../network/ota.h"
 #include "../ui/ui.h"
 #include "screen.h"
@@ -124,7 +125,6 @@ inline void wakeDisplay() {
 inline void bootSequence() {
   constexpr uint32_t HELLO_MS = 150, MOVE_MS = 300, TURN_MS = 550;
   constexpr uint32_t RUN_MS = 320, ERROR_MS = 900, WAIT_MS = 300, SLIDE_MS = 450;
-  constexpr size_t CELLS = 5;
   show("HELLO", HELLO_MS);
   animate(MOVE_MS, [](float p) { canvas.fillScreen(ui::BG); ui::bootTitle(canvas, "HELLO", p); });
 
@@ -150,9 +150,8 @@ inline void bootSequence() {
   const auto turn = [&](const std::string& next, float done) {
     const std::string from = title;
     animate(TURN_MS, [&](float p) {
-      const size_t count = std::min((size_t)(p * CELLS) + 1, CELLS);
-      title = next.substr(0, count) + from.substr(count);
-      for (size_t i = 0; i < items.size() * count / CELLS; ++i)
+      title = ui::turnedTitle(from, next, p);
+      for (size_t i = 0; i < items.size() && i <= items.size() * p; ++i)
         if (items[i].state == ui::BOOT_HIDDEN) items[i].state = ui::BOOT_WAIT;
       draw(done);
     });
@@ -169,9 +168,9 @@ inline void bootSequence() {
     item.state = ui::BOOT_RUN;
     const uint32_t start = millis();
     std::string result;
-    const ui::BootState state = runCheck(checks[i], result, [&] { draw(i); canvas.pushSprite(0, 0); });
+    const ui::BootState state = runCheck(checks[i], result, [&] { draw(i); present(); });
     const std::string line = item.name + " " + result + " " + std::to_string(millis() - start) + "MS";
-    Serial.printf("[boot] %s\n", line.c_str());
+    LOG("[boot] %s\n", line.c_str());
     print("CHK> " + line);
     animate(RUN_MS, [&](float p) { draw(i + p); });  // 一瞬で終わる検査も見える長さ
     item.state = state;

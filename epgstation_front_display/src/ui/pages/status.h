@@ -5,7 +5,6 @@
 #include <string>
 #include "../../font/font.h"
 #include "../../model/state.h"
-#include "../../model/version.h"
 #include "../bar.h"
 #include "../base.h"
 #include "../format.h"
@@ -27,16 +26,14 @@ inline std::string countText(int n) {
 }
 
 struct StatusLayout { int spaceDy, textX, encodeY, conflictY; };
-inline void status(LGFX_Sprite& g, const View& v, const State& s, const std::string& ip, uint32_t ms) {
+inline void status(LGFX_Sprite& g, const View& v, const State& s, const std::string& clock, uint32_t ms) {
   constexpr StatusLayout WIDE = {.spaceDy = 0, .textX = 16, .encodeY = 126, .conflictY = 146};
   constexpr StatusLayout TALL = {.spaceDy = 18, .textX = 10, .encodeY = 210, .conflictY = 230};
   constexpr int X = 8, GAP = 8, BAR_DY = 18, BAR_H = 7;
-  constexpr int TALL_SIGNAL_Y = 250, TALL_CARD_Y = 270, TALL_IP_Y = 294;
   const bool T = tall(g);
   const int W = g.width();
   StatusLayout l = WIDE;
   if (T) l = TALL;
-  const std::string version = std::string("v") + APP_VERSION;
   const ListLayout disks = diskLayout(T);
   const int n = s.disks.size();
   const ListPos pos = listPos(v, n, disks.rows);
@@ -61,12 +58,7 @@ inline void status(LGFX_Sprite& g, const View& v, const State& s, const std::str
   g.fillRect(0, 0, W, disks.y0, BG);
   g.fillRect(0, l.encodeY, W, g.height() - l.encodeY, BG);
   scrollBar(g, disks, pos, n);
-  if (T) header(g, "システム", version);
-  else header(g, ("システム " + version).c_str(), ip);
-  if (T) {
-    g.setTextDatum(lgfx::top_center); g.setTextColor(MID);
-    g.drawString(ip.c_str(), W / 2, TALL_IP_Y);
-  }
+  header(g, "システム", clock);
   g.setTextDatum(lgfx::top_left);
   g.setTextColor(colorIf(s.encoding, ON, MID));
   std::string encode = "エンコード: ";
@@ -76,20 +68,5 @@ inline void status(LGFX_Sprite& g, const View& v, const State& s, const std::str
   g.drawString(encode.c_str(), l.textX, l.encodeY);
   g.setTextColor(colorIf(s.conflicts, RED, MID));
   g.drawString(("予約の競合: " + countText(s.conflicts)).c_str(), l.textX, l.conflictY);
-  std::string card;
-  if (s.card == CARD_NONE) card = "SD なし";
-  if (s.card == CARD_READY) card = "SD " + cardSize(s.cardBytes);
-  if (T) {
-    g.setTextColor(colorIf(s.card == CARD_READY, ON, MID));
-    g.drawString(card.c_str(), l.textX, TALL_CARD_Y);
-  }
-  if (!s.rssi) return;
-  const std::string signal = "Wi-Fi " + std::to_string(s.rssi) + "dBm", temp = std::to_string(s.chipTemp) + "℃";
-  g.setTextColor(MID);
-  if (T) { g.drawString((signal + " " + temp).c_str(), l.textX, TALL_SIGNAL_Y); return; }
-  g.setTextDatum(lgfx::top_right);
-  g.drawString(signal.c_str(), W - l.textX, l.encodeY);
-  if (!card.empty()) card += " ";
-  g.drawString((card + "温度 " + temp).c_str(), W - l.textX, l.conflictY);
 }
 }  // namespace ui

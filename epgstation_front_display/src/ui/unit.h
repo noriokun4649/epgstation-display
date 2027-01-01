@@ -24,6 +24,17 @@ inline void dotText(LGFX_Sprite& g, const std::string& s, int x, int y, uint32_t
   g.setTextSize(1);
 }
 
+// 英数字以外を置き換えた文字列。ドット文字にない文字の対策
+inline std::string dotAscii(const std::string& text) {
+  constexpr unsigned char FIRST = 0x20, LAST = 0x7E, TRAIL_MASK = 0xC0, TRAIL = 0x80;
+  std::string out;
+  for (unsigned char c : text) {
+    if (c >= FIRST && c <= LAST) out += c;
+    else if ((c & TRAIL_MASK) != TRAIL) out += '?';
+  }
+  return out;
+}
+
 // 端末風のログ。入りきらない古い行は省略し、最後の行だけ1文字ずつ表示。sinceは最後の行を追加した時刻
 struct DotLog { std::vector<std::string> lines; uint32_t since = 0; };
 inline void dotLog(LGFX_Sprite& g, const Rect& r, const DotLog& log, uint32_t ms) {
@@ -88,6 +99,20 @@ inline void closeUnit(LGFX_Sprite& g, const Rect& r, uint32_t color, float progr
     color = WHITE;
   }
   g.fillRect(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h, color);
+}
+
+// 開く動き (progress: 0〜1)。中央から伸びた光る線が、上下に広がって枠になる動き
+inline void openUnit(LGFX_Sprite& g, const Rect& r, float progress, uint32_t color = ON) {
+  constexpr int LINE_H = 2;
+  constexpr float HALF = 0.5f;
+  if (progress <= 0) return;
+  if (progress < HALF) {
+    const int w = r.w * ease(progress / HALF);
+    g.fillRect(r.x + (r.w - w) / 2, r.y + (r.h - LINE_H) / 2, w, LINE_H, WHITE);
+    return;
+  }
+  const int h = std::max((int)(r.h * ease((progress - HALF) / HALF)), LINE_H);
+  g.drawRect(r.x, r.y + (r.h - h) / 2, r.w, h, color);
 }
 
 // 名前と結果を1行で出す項目

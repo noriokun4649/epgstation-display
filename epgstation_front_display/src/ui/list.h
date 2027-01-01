@@ -35,9 +35,17 @@ inline ListLayout diskLayout(bool portrait) {
   if (portrait) return TALL;
   return WIDE;
 }
+// 本体の情報の一覧
+inline ListLayout infoLayout(bool portrait) {
+  constexpr ListLayout WIDE = {.rows = 6, .y0 = 30, .rowH = 22, .barH = 128};
+  constexpr ListLayout TALL = {.rows = 6, .y0 = 34, .rowH = 43, .barH = 250};
+  if (portrait) return TALL;
+  return WIDE;
+}
 // 画面ごとの、指で送る一覧の配置
 inline ListLayout pageLayout(int page, bool portrait) {
   if (page == STATUS) return diskLayout(portrait);
+  if (page == INFO) return infoLayout(portrait);
   return listLayout(portrait);
 }
 // 件数に合わせた一覧の位置
@@ -55,8 +63,7 @@ inline void scrollBar(LGFX_Sprite& g, const ListLayout& l, const ListPos& pos, i
   g.fillRect(x, knobY, BAR_W, std::max(l.barH * l.rows / n, MIN_KNOB), MID);
 }
 // 押された行の番号。なければ -1
-inline int hitList(const View& v, int y, int n, bool portrait) {
-  const ListLayout l = listLayout(portrait);
+inline int hitRow(const View& v, const ListLayout& l, int y, int n) {
   if (y < l.y0) return -1;
   if (y >= l.y0 + l.rows * l.rowH) return -1;
   const ListPos pos = listPos(v, n, l.rows);
@@ -64,6 +71,7 @@ inline int hitList(const View& v, int y, int n, bool portrait) {
   if (i >= n) return -1;
   return i;
 }
+inline int hitList(const View& v, int y, int n, bool portrait) { return hitRow(v, listLayout(portrait), y, n); }
 
 // 一覧画面。rowAt(番号) が1件分の内容
 template <class RowAt>

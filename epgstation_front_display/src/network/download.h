@@ -6,20 +6,20 @@
 #include <Update.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
-#include <mbedtls/ecdsa.h>
-#include <mbedtls/sha256.h>
 #include <atomic>
 #include <memory>
 #include <vector>
 #include "../device/board.h"
+#include "../device/log.h"
 #include "../model/release_key.h"
 #include "../model/version.h"
 #include "../service/release.h"
+#include "crypto.h"
 #include "ota.h"
 #include "resolve.h"
 
 class Downloader {
-  static constexpr size_t SHA_BYTES = 32, NUMBER_BYTES = 32, POINT_BYTES = 65;
+  static constexpr size_t NUMBER_BYTES = 32, POINT_BYTES = 65;
   enum Job { NONE, CHECK, INSTALL };
 
   SemaphoreHandle_t lock_ = xSemaphoreCreateMutex();
@@ -54,31 +54,12 @@ class Downloader {
     const std::string text = release::signedText(r, board::NAME);
     const std::vector<uint8_t> key = bytes(RELEASE_PUBLIC_KEY), signature = bytes(r.signature);
     if (key.size() != POINT_BYTES || signature.size() != NUMBER_BYTES * 2) return false;
-    uint8_t hash[SHA_BYTES];
-    mbedtls_ecp_group group;
-    mbedtls_ecp_point point;
-    mbedtls_mpi a, b;
-    mbedtls_ecp_group_init(&group);
-    mbedtls_ecp_point_init(&point);
-    mbedtls_mpi_init(&a);
-    mbedtls_mpi_init(&b);
-    const bool ok = mbedtls_sha256((const uint8_t*)text.data(), text.size(), hash, 0) == 0 &&
-                    mbedtls_ecp_group_load(&group, MBEDTLS_ECP_DP_SECP256R1) == 0 &&
-                    mbedtls_ecp_point_read_binary(&group, &point, key.data(), key.size()) == 0 &&
-                    mbedtls_ecp_check_pubkey(&group, &point) == 0 &&
-                    mbedtls_mpi_read_binary(&a, signature.data(), NUMBER_BYTES) == 0 &&
-                    mbedtls_mpi_read_binary(&b, signature.data() + NUMBER_BYTES, NUMBER_BYTES) == 0 &&
-                    mbedtls_ecdsa_verify(&group, hash, sizeof hash, &point, &a, &b) == 0;
-    mbedtls_mpi_free(&b);
-    mbedtls_mpi_free(&a);
-    mbedtls_ecp_point_free(&point);
-    mbedtls_ecp_group_free(&group);
-    return ok;
+    return crypto::verifyP256(key, text, signature);
   }
 
   // 接続してhandlerに渡す処理。戻り値はエラー文 (空なら成功)
   template <class F> static std::string open(const std::string& url, F handler) {
-    constexpr int CONNECT_MS = 10000, READ_MS = 15000, HANDSHAKE_SEC = 20;
+    constexpr int CONNECT_MS = 10000, READ_MS = 15000, HANDSHAKE_SEC = 60;
     IPAddress address;
     if (!resolve(release::hostOf(url).c_str(), address)) return "DNSエラーのため、サーバーを見つけられません";
     NetworkClientSecure secure;
@@ -101,7 +82,7 @@ class Downloader {
     if (code == HTTP_CODE_OK) error = handler(http);
     else if (code > 0) error = "サーバーエラー (HTTP " + std::to_string(code) + ")";
     else error = "サーバーに接続できません";
-    Serial.printf("[release] HTTP %d, heap %u\n", code, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    LOG("[release] HTTP %d, heap %u\n", code, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     http.end();
     return error;
   }
@@ -161,22 +142,19 @@ class Downloader {
   std::string receive(HTTPClient& http, const Release& r, uint8_t* image) {
     constexpr size_t CHUNK = 4096;
     if (http.getSize() >= 0 && http.getSize() != r.size) return "ファイルの大きさが違います";
-    mbedtls_sha256_context sha;
-    mbedtls_sha256_init(&sha);
-    mbedtls_sha256_starts(&sha, 0);
+    crypto::Sha256 sha;
+    sha.start();
     while (received_ < r.size) {
       uint8_t* const to = image + received_;
       const size_t got = read(http.getStream(), to, std::min<size_t>(CHUNK, r.size - received_));
       if (!got) break;
-      mbedtls_sha256_update(&sha, to, got);
+      sha.update(to, got);
       received_ += got;
       vTaskDelay(1);  // 同じコアの他の処理への譲歩
     }
-    uint8_t hash[SHA_BYTES];
-    mbedtls_sha256_finish(&sha, hash);
-    mbedtls_sha256_free(&sha);
     if (received_ < r.size) return "通信が切れました";
-    if (ota::hex(hash, sizeof hash) != r.digest) return "ファイルが破損しています";
+    crypto::Digest hash;
+    if (!sha.finish(hash) || ota::hex(hash.data(), hash.size()) != r.digest) return "ファイルが破損しています";
     return "";
   }
 
@@ -215,17 +193,18 @@ class Downloader {
   static void run(void* arg) {
     Downloader& d = *(Downloader*)arg;
     if (d.job_ == INSTALL) d.error_ = d.install(); else d.error_ = d.check();
-    Serial.printf("[release] job %d: %s\n", (int)d.job_, d.error_.c_str());
+    LOG("[release] job %d: %s\n", (int)d.job_, d.error_.c_str());
     d.finished_ = true;
     vTaskDelete(nullptr);
   }
 
   bool start(Job job) {
     constexpr int STACK_BYTES = 12288;
+    constexpr UBaseType_t PRIORITY = tskIDLE_PRIORITY;  // 暗号の計算が長く続いても、監視タイマーの処理が動く優先度
     error_.clear();
     finished_ = false;
     job_ = job;
-    if (xTaskCreatePinnedToCore(run, "release", STACK_BYTES, this, 1, nullptr, 0) == pdPASS) return true;
+    if (xTaskCreatePinnedToCore(run, "release", STACK_BYTES, this, PRIORITY, nullptr, 0) == pdPASS) return true;
     job_ = NONE;
     return false;
   }
@@ -262,6 +241,7 @@ class Downloader {
     total_ = r.size;
     return start(INSTALL);
   }
+  bool busy() const { return job_ != NONE; }
   bool installing() const { return job_ == INSTALL; }
   bool writing() const { return writing_; }
   // 受信と書き込みの進み具合 (0〜1)

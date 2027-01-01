@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -16,6 +17,10 @@ struct Program {
   int64_t id = 0;        // 録画または予約のID
   int64_t channelId = 0; // EPGStationのチャンネルID。0は不明
 };
+
+// 放送の種類。並びは一覧の切替の順
+enum Band { BAND_GR, BAND_BS, BAND_CS, BAND_COUNT };
+using OnAir = std::array<std::vector<Program>, BAND_COUNT>;
 
 // チューナーの利用者 (Mirakurunの接続1本)
 struct TunerUser {
@@ -76,27 +81,44 @@ enum CardState { CARD_UNKNOWN, CARD_NONE, CARD_READY };
 // 接続先の情報。接続中のログ用で、空と0は不明
 struct Link {
   std::string ssid, ip, gateway, epgHost, epgVersion, mirakurunVersion, clockSource;
+  std::string mask, dns;
+  std::string wifiError;  // 最後に切断された理由
   int wifiChannel = 0, channels = 0;
+  int epgCode = 0;        // EPGStationの最後の応答。負の値は応答なし
+};
+
+// 本体の識別情報と容量 (バイト)。情報の画面を開いている間だけ取得
+struct Device {
+  std::string certificationNumber;  // 空なら、マークの表示なし
+  std::string version, board, certification, host, timeServer, wifiMac, btMac;
+  uint32_t program = 0, programMax = 0;       // 本体プログラムの大きさと、入る上限
+  uint32_t flash = 0, flashUnused = 0;
+  uint32_t storeUsed = 0, storeTotal = 0;     // 設定の保存領域の件数
+  uint32_t heapFree = 0, heap = 0, psramFree = 0, psram = 0;
 };
 
 struct State {
   Link link;
+  Device device;
   Release release;
   TvState tv;
   std::vector<Program> recs;      // 録画中
   std::vector<Program> watches;   // 視聴中 (番組情報がなければstartとendは0)
   std::vector<Program> reserves;  // これからの予約 (開始順)
   std::vector<Recorded> recorded; // 録画済み (新しい順)
-  std::vector<Program> onAir;     // 放送中 (一覧を開いたときだけ取得)
+  OnAir onAir;                    // 種類別の放送中 (一覧を開いたときだけ取得)
   std::vector<Tuner> tuners;
   std::vector<Disk> disks;
   int conflicts = 0;              // 競合している予約の数
   int encoding = 0;               // 実行中のエンコード数
   int encodePercent = -1;
   bool wifi = false;
-  bool timeReady = true;          // 時刻合わせの段階が済んだか。起動後の接続中だけ使用
+  bool timeReady = false;         // 時刻合わせの段階が済んだか。時刻が合わないまま続行した場合を含む
   bool epgOk = false;             // EPGStationに接続できているか
   bool loaded = false;            // 一度でも取得できたか
+  bool offline = false;           // 取得後の切断が続いているか
+  bool wifiLost = false;          // Wi-Fiの切断が長く、すぐには戻らないと判断したか
+  bool epgLost = false;           // 同じく、EPGStationの判断
   int64_t diskWarnBytes = 0;
   int rssi = 0;                   // Wi-Fiの強さ (dBm)。0は不明
   int chipTemp = 0;               // チップの温度 (℃)

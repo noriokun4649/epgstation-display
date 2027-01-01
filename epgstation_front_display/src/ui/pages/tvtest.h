@@ -37,22 +37,35 @@ inline int hitTv(int x, int y, bool portrait) {
   return TV_NONE;
 }
 
-inline void tv(LGFX_Sprite& g, const State& s, uint32_t ms) {
+// 消音のボタン。下の段に今の音量
+inline void muteButton(LGFX_Sprite& g, const Rect& r, const char* label, const TvState& tv) {
+  constexpr int RADIUS = 8, DY = 9;
+  const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+  std::string value = "音量 " + std::to_string(tv.volume);
+  if (tv.mute) value = "消音中";
+  g.drawRoundRect(r.x, r.y, r.w, r.h, RADIUS, colorIf(tv.mute, AMBER, ON));
+  g.setTextColor(ON);
+  g.drawString(label, x, y - DY);
+  g.setTextColor(colorIf(tv.mute, AMBER, MID));
+  g.drawString(value.c_str(), x, y + DY);
+}
+
+inline void tv(LGFX_Sprite& g, const State& s, const std::string& clock, uint32_t ms) {
   constexpr int X = 8, RADIUS = 8, NAME_Y = 28, TEXT_Y = 56, NAME_H = 26, TALL_LINES = 3;
   const bool T = tall(g);
   const int w = g.width() - X * 2;
-  std::string volume;
-  if (s.tv.ok) volume = "音量 " + std::to_string(s.tv.volume);
-  if (s.tv.ok && s.tv.mute) volume = "消音中";
-  header(g, "TVTest", volume);
+  header(g, "TVTest", clock);
   std::string name = s.tv.name, text = s.tv.error;
   uint32_t color = RED;
   if (!s.tv.enabled) { name = "未設定"; text = "ブラウザの設定でTVTestを登録してください"; color = MID; }
   else if (text.empty()) {
     color = ON;
     if (!s.tv.ok) text = "接続中…";
-    for (const std::vector<Program>* programs : {&s.onAir, &s.watches}) for (const Program& p : *programs)
-      if (s.tv.channelId && p.channelId == s.tv.channelId) text = p.name;
+    const auto find = [&](const std::vector<Program>& programs) {
+      for (const Program& p : programs) if (s.tv.channelId && p.channelId == s.tv.channelId) text = p.name;
+    };
+    for (const std::vector<Program>& programs : s.onAir) find(programs);
+    find(s.watches);
   }
   g.setFont(&font24);
   marquee(g, name, X, NAME_Y, w, NAME_H, ms, ON);
@@ -62,11 +75,13 @@ inline void tv(LGFX_Sprite& g, const State& s, uint32_t ms) {
   uint32_t buttonColor = ON;
   if (!s.tv.enabled) buttonColor = OFF;
   g.setTextDatum(lgfx::middle_center);
-  g.setTextColor(buttonColor);
   for (int i = 0; i < TV_BUTTONS; ++i) {
     const Rect r = tvRect(i, T);
+    const TvButton b = tvButton(i, T);
+    if (b.command == tvtest::MUTE && s.tv.ok) { muteButton(g, r, b.label, s.tv); continue; }
+    g.setTextColor(buttonColor);
     g.drawRoundRect(r.x, r.y, r.w, r.h, RADIUS, buttonColor);
-    g.drawString(tvButton(i, T).label, r.x + r.w / 2, r.y + r.h / 2);
+    g.drawString(b.label, r.x + r.w / 2, r.y + r.h / 2);
   }
 }
 }  // namespace ui

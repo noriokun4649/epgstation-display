@@ -1,8 +1,10 @@
 ﻿# ビルドと、USBまたはWi-Fi経由の書き込み。Arduino IDE同梱のarduino-cliを使用
+# ボードの設定とライブラリの版は、sketch.yamlのプロファイルに固定。足りないものは自動で取得
 #   tools\flash.ps1              ビルドと書き込み (USBがなく、登録済みならWi-Fi)
 #   tools\flash.ps1 -Wifi        Wi-Fi経由で書き込み
 #   tools\flash.ps1 -Pair        Wi-Fi用の鍵を登録 (USB接続が必要。最初の1回だけ)
 #   tools\flash.ps1 -BuildOnly   ビルドのみ
+#   tools\flash.ps1 -DebugLog    開発用のログを出力するビルド
 #   tools\flash.ps1 -Port COM5   ポートの指定
 #   tools\flash.ps1 -Board xiao  Seeed XIAO 1.47インチ タッチディスプレイ用 (既定は waveshare)
 param(
@@ -10,6 +12,7 @@ param(
   [string]$Port = '',
   [switch]$BuildOnly,
   [switch]$Wifi,
+  [switch]$DebugLog,
   [switch]$Pair
 )
 $ErrorActionPreference = 'Stop'
@@ -32,6 +35,11 @@ if ($Board -eq 'xiao') { $Suffix = '-xiao' }
 $Sketch = Join-Path (Split-Path $PSScriptRoot -Parent) 'epgstation_front_display'
 # 差分ビルドが効くよう、短縮表記になり得るTEMPは不使用
 $BuildDir = Join-Path $env:LOCALAPPDATA "Temp\epgstation-display-build$Suffix"
+$BuildOptions = @()
+if ($DebugLog) {
+  $BuildDir += '-log'
+  $BuildOptions = @('--build-property', 'compiler.cpp.extra_flags=-DDEBUG_LOG')
+}
 
 function Find-ArduinoCli {
   $command = Get-Command arduino-cli -ErrorAction SilentlyContinue
@@ -70,13 +78,6 @@ function Register-Key([string]$SerialPort) {
     }
   } finally { $serial.Close() }
   throw '鍵を受け取れません。本体のWi-Fi接続と、設定の「Wi-Fi経由のアップデートを許可する」を確認してください'
-}
-
-# ボードの設定はsketch.yamlから取得
-function Get-Fqbn {
-  $profiles = Get-Content (Join-Path $Sketch 'sketch.yaml') -Raw -Encoding UTF8
-  if ($profiles -notmatch "(?m)^  ${Board}:\s+fqbn: (\S+)") { throw "sketch.yamlに $Board の設定がありません" }
-  return $Matches[1]
 }
 
 function Get-DeviceInfo([string]$Address) {
@@ -152,7 +153,6 @@ function Find-Port([string]$Cli) {
 
 try {
   $cli = Find-ArduinoCli
-  $Fqbn = Get-Fqbn
   # 接続の問題はビルド前に検出
   if ($Pair) {
     if (-not $Port) { $Port = Find-Port $cli }
@@ -168,7 +168,7 @@ try {
   }
 
   Write-Host 'ビルド中...'
-  & $cli compile --fqbn $Fqbn --build-path $BuildDir $Sketch
+  & $cli compile --profile $Board @BuildOptions --build-path $BuildDir $Sketch
   if ($LASTEXITCODE -ne 0) { throw 'ビルドに失敗しました' }
   if ($BuildOnly) { exit 0 }
 
@@ -177,7 +177,7 @@ try {
     exit 0
   }
   Write-Host "書き込み中... ($Port)"
-  & $cli upload --fqbn $Fqbn --port $Port --input-dir $BuildDir $Sketch
+  & $cli upload --profile $Board --port $Port --input-dir $BuildDir $Sketch
   if ($LASTEXITCODE -ne 0) { throw '書き込みに失敗しました。シリアルモニターを閉じてから試してください' }
   Write-Host '書き込み完了'
 } catch {

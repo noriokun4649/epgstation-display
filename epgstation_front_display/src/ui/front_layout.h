@@ -2,6 +2,7 @@
 // 前面の配置。起動とアップデートの画面でも、同じ位置を使用
 #include "base.h"
 #include "digits.h"
+#include "title.h"
 
 namespace ui {
 constexpr int FRONT_BAR_H = 12;
@@ -29,5 +30,11 @@ constexpr FrontLayout FRONT_TALL = {
 inline const FrontLayout& frontLayout(bool portrait) {
   if (portrait) return FRONT_TALL;
   return FRONT_WIDE;
+}
+
+// 前面の局番号と同じ、見出しの位置
+inline TitlePlace headline(bool portrait) {
+  const FrontLayout& l = frontLayout(portrait);
+  return {l.channel.x, l.channel.y, SEG_W, SEG_H, l.channelPitch};
 }
 }  // namespace ui

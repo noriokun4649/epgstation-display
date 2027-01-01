@@ -2,12 +2,14 @@
 // EPGStation / Mirakurun の応答JSONから State への変換 (通信方法には依存なし)
 #include <ArduinoJson.h>
 #include <algorithm>
+#include <climits>
 #include <map>
 #include "../model/state.h"
 #include "text.h"
 
 namespace api {
-struct Channel { std::string label, name, type, channel; int serviceType = 0; };
+// numberは並び順。地上波はリモコンの番号、ほかはサービスID
+struct Channel { std::string label, name, type, channel; int serviceType = 0, number = 0; };
 using Channels = std::map<int64_t, Channel>;
 using Schedule = std::map<int64_t, Program>;  // チャンネルID → 放送中の番組
 
@@ -38,7 +40,10 @@ template <class Input> bool channels(Input& in, Channels& out) {
     if (!strcmp(type, "GR") && key) snprintf(b, sizeof b, "CH%3d", key);
     else if (!strcmp(type, "BS") || !strcmp(type, "CS")) snprintf(b, sizeof b, "%s%03d", type, sid % CHANNEL_RANGE);
     else snprintf(b, sizeof b, "%5d", sid);
-    m[c["id"].as<int64_t>()] = {b, text::normalize(c["halfWidthName"] | ""), type, c["channel"] | "", c["type"] | 0};
+    int number = sid;
+    if (!strcmp(type, "GR")) number = key;
+    if (!number) number = INT_MAX;  // 番号のない局は末尾
+    m[c["id"].as<int64_t>()] = {b, text::normalize(c["halfWidthName"] | ""), type, c["channel"] | "", c["type"] | 0, number};
   }
   out.swap(m);
   return true;
@@ -260,19 +265,36 @@ inline void describeTuners(std::vector<Tuner>& tuners, const std::vector<Program
   }
 }
 
-// 放送中の一覧。地上波、BS、CSの順。同じ番組のサブチャンネルは省略
-inline std::vector<Program> onAirList(const Schedule& schedule, const Channels& ch) {
+// 1種類分の放送中の一覧。チャンネル番号の順。同じ番組のサブチャンネルは省略
+inline std::vector<Program> onAirList(const Schedule& schedule, const Channels& ch, const char* type) {
   constexpr size_t MAX_ITEMS = 80;
-  static const char* const ORDER[] = {"GR", "BS", "CS"};
-  std::vector<Program> out;
-  for (const char* type : ORDER) for (const auto& item : schedule) {
-    const auto it = ch.find(item.first);
+  struct Item { const Channel* channel; const Program* program; };
+  std::vector<Item> items;
+  for (const auto& entry : schedule) {
+    const auto it = ch.find(entry.first);
     if (it == ch.end() || it->second.type != type || !hasVideo(it->second)) continue;
-    const Program& p = item.second;
-    if (!out.empty() && out.back().name == p.name && out.back().start == p.start) continue;
-    if (out.size() >= MAX_ITEMS) return out;
-    out.push_back(p);
+    items.push_back({&it->second, &entry.second});
   }
+  std::stable_sort(items.begin(), items.end(),
+                   [](const Item& a, const Item& b) { return a.channel->number < b.channel->number; });
+  std::vector<Program> out;
+  const Channel* last = nullptr;
+  for (const Item& item : items) {
+    const Program& p = *item.program;
+    const bool same = last && last->channel == item.channel->channel && out.back().name == p.name &&
+                      out.back().start == p.start;
+    if (same) continue;
+    if (out.size() >= MAX_ITEMS) break;
+    out.push_back(p);
+    last = item.channel;
+  }
+  return out;
+}
+
+inline OnAir onAir(const Schedule& schedule, const Channels& ch) {
+  static constexpr const char* TYPES[BAND_COUNT] = {"GR", "BS", "CS"};
+  OnAir out;
+  for (int i = 0; i < BAND_COUNT; ++i) out[i] = onAirList(schedule, ch, TYPES[i]);
   return out;
 }
 

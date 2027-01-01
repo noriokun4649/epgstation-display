@@ -12,7 +12,6 @@
 class WebUi {
   static constexpr uint32_t CODE_MS = 180000;     // 確認番号の有効時間
   static constexpr uint32_t LOCK_MS = 300000;     // 間違いが続いたときの停止時間
-  static constexpr uint32_t RESTART_MS = 1500;
   static constexpr int MAX_FAILURES = 5;
   static constexpr int COOKIE_SEC = 365 * 24 * 3600;  // ブラウザの登録の有効時間
   static constexpr uint32_t CODE_RANGE = 1000000;
@@ -20,7 +19,8 @@ class WebUi {
   WebServer& web_;
   Settings& cfg_;
   std::string token_, code_;
-  uint32_t codeAt_ = 0, lockedAt_ = 0, restartAt_ = 0;
+  uint32_t codeAt_ = 0, lockedAt_ = 0;
+  bool restart_ = false;
   int failures_ = 0;
   uint32_t tvAt_ = 0;
 
@@ -192,9 +192,8 @@ class WebUi {
       return;
     }
     if (setup_page::needsRestart(cfg_, n)) {
-      send("<h1>保存しました</h1><p>本体が再起動します。20秒ほど待ってから開き直してください。</p>"
-           "<p><a href=\"/\">リモコンを開く</a></p>");
-      restartAt_ = stamp(millis());
+      send(setup_page::restarting());
+      restart_ = true;
       return;
     }
     onDisplayChange(n);
@@ -226,6 +225,7 @@ class WebUi {
   std::function<void(int)> onLight;  // 正: 明るく 負: 暗く 0: 消灯と点灯の切り替え
   std::function<const std::deque<Notice>&()> history;
   std::function<void(const Settings&)> onDisplayChange;
+  std::function<void()> onRestart;   // 保存後の再起動
 
   WebUi(WebServer& web, Settings& cfg) : web_(web), cfg_(cfg) {}
 
@@ -248,10 +248,7 @@ class WebUi {
 
   void loop() {
     if (!code_.empty() && millis() - codeAt_ > CODE_MS) code_.clear();
-    if (restartAt_ && millis() - restartAt_ > RESTART_MS) {
-      ota::confirm();
-      ESP.restart();
-    }
+    if (restart_) onRestart();
   }
 
   // ブラウザでTVTestの状態を見ているか

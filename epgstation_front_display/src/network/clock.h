@@ -5,6 +5,7 @@
 #include <WiFiUdp.h>
 #include <sys/time.h>
 #include <atomic>
+#include "../device/log.h"
 #include "../model/shared.h"
 #include "../model/stamp.h"
 #include "../service/httpdate.h"
@@ -22,7 +23,7 @@ inline void adoptServerTime(const String& date) {
   if (!now.tv_sec) return;
   settimeofday(&now, nullptr);
   clockSource = "EPGSTATION";
-  Serial.println("[time] server");
+  LOG("[time] server\n");
 }
 
 // NTPサーバーへの問い合わせ
@@ -70,10 +71,8 @@ inline void clockTask(void*) {
     uint32_t waitMs = CONNECTING_MS;
     if (WiFi.status() == WL_CONNECTED) {
       waitMs = RETRY_MS;
-      const uint32_t start = millis();
-      const bool ok = fetchTime();
-      if (ok) waitMs = INTERVAL_MS;
-      Serial.printf("[time] ok=%d %lums\n", ok, (unsigned long)(millis() - start));
+      if (fetchTime()) waitMs = INTERVAL_MS;
+      LOG("[time] next %lums\n", (unsigned long)waitMs);
     }
     vTaskDelay(pdMS_TO_TICKS(waitMs));
   }

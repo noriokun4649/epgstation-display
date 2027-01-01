@@ -8,7 +8,6 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include "../model/settings.h"
-#include "../model/stamp.h"
 
 namespace store {
 constexpr const char* AREA = "frontdisp";
@@ -88,6 +87,14 @@ inline void saveText(const char* name, const std::string& value) {
   if (value.empty()) p.remove(name); else p.putString(name, value.c_str());
   p.end();
 }
+// 保存した内容をすべて消去
+inline bool eraseAll() {
+  Preferences p;
+  if (!p.begin(AREA, false)) return false;
+  const bool ok = p.clear();
+  p.end();
+  return ok;
+}
 // 次の起動だけ設定モード
 inline void requestSetup() {
   Preferences p;
@@ -105,12 +112,11 @@ inline bool takeSetupRequest() {
 
 class Portal {
   static constexpr int HTTP_PORT = 80, DNS_PORT = 53;
-  static constexpr uint32_t RESTART_MS = 3000;
   WebServer web_{HTTP_PORT};
   DNSServer dns_;
   Settings& s_;
   std::vector<setup_page::Network> nets_;
-  uint32_t savedAt_ = 0;
+  bool saved_ = false;
 
   void send(const std::string& html, int code = HTTP_CODE_OK) {
     web_.sendHeader("Cache-Control", "no-store");
@@ -161,7 +167,7 @@ class Portal {
       }
       s_ = n;
       send(setup_page::saved());
-      savedAt_ = stamp(millis());
+      saved_ = true;
     });
     // それ以外のURLは設定ページへ (スマホの接続確認に反応させて自動で表示)
     web_.onNotFound([this] {
@@ -176,6 +182,5 @@ class Portal {
     web_.handleClient();
   }
   bool phoneConnected() { return WiFi.softAPgetStationNum() > 0; }
-  bool saved() const { return savedAt_ != 0; }
-  bool finished() const { return savedAt_ && millis() - savedAt_ > RESTART_MS; }
+  bool saved() const { return saved_; }
 };

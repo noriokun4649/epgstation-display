@@ -6,50 +6,85 @@
 #include "../../font/font.h"
 #include "../base.h"
 #include "../qr.h"
+#include "../seg14.h"
+#include "../unit.h"
+#include "../title.h"
 
 namespace ui {
-// 設定モードの画面。スマホがつながるまではWi-FiのQR、つながった後は設定ページのQR
-struct PortalLayout { Point text; int hintY; const char* hint; };
-inline void portal(LGFX_Sprite& g, const std::string& ssid, const std::string& pass, bool phone, bool saved,
-                   bool canCancel) {
-  constexpr PortalLayout WIDE = {.text = {176, 8}, .hintY = 100, .hint = "タップ:明るさ"};
-  constexpr PortalLayout TALL = {.text = {10, 186}, .hintY = 268, .hint = "タップ:明るさ変更"};
-  constexpr int SAVED_DY = 10, LINE1 = 22, LINE2 = 40, LINE3 = 58, ADDRESS = 62, HINT_LINE = 20;
-  constexpr size_t SSID_CHARS = 13;  // 横画面の1行に入る文字数
-  const bool T = tall(g);
-  g.fillScreen(BG);
-  g.setFont(&font16);
-  if (saved) {
-    g.setTextDatum(lgfx::middle_center); g.setTextColor(WHITE);
-    g.drawString("保存しました", g.width() / 2, g.height() / 2 - SAVED_DY);
-    g.drawString("再起動します", g.width() / 2, g.height() / 2 + SAVED_DY);
-    return;
+struct PortalState {
+  std::string ssid, pass;
+  bool scanning = true;    // 周囲のWi-Fiの検索中
+  bool phone = false;      // スマホがつながっているか
+  bool canCancel = false;
+  float closing = 0;       // 各部を閉じる割合 (0〜1)
+  float reveal = 1;        // QRを左上から表示した割合 (0〜1)
+};
+
+// panelは、QR以外の描き直す範囲
+struct PortalLayout { TitlePlace title; Rect panel, unit; int unitPitch; Point text; int line2, line3, hint1, hint2; };
+inline const PortalLayout& portalLayout(bool portrait) {
+  static constexpr PortalLayout WIDE = {
+    .title = {.x = 174, .y = 6, .w = 22, .h = 32, .pitch = 28}, .panel = {168, 0, 152, 172},
+    .unit = {174, 45, 138, 17}, .unitPitch = 19, .text = {176, 85}, .line2 = 18, .line3 = 35, .hint1 = 54, .hint2 = 70};
+  static constexpr PortalLayout TALL = {
+    .title = {.x = 46, .y = 1, .w = 12, .h = 16, .pitch = 17}, .panel = {0, 180, 172, 140},
+    .unit = {10, 184, 152, 18}, .unitPitch = 20, .text = {10, 227}, .line2 = 20, .line3 = 37, .hint1 = 58, .hint2 = 76};
+  if (portrait) return TALL;
+  return WIDE;
+}
+
+// スマホがつながるまではWi-FiのQR、つながった後は設定ページのQR。QRの描画は重いため、fullのときだけ実行
+inline void portal(LGFX_Sprite& g, const PortalState& s, uint32_t ms, bool full) {
+  constexpr const char* TITLE = "SETUP";
+  const PortalLayout& l = portalLayout(tall(g));
+  const Rect q = qrRect(tall(g));
+  if (full) g.fillScreen(BG); else g.fillRect(l.panel.x, l.panel.y, l.panel.w, l.panel.h, BG);
+  if (s.scanning) {
+    constexpr const char* LABEL = "SCANNING NETWORKS";
+    constexpr int LABEL_W = 17 * DOT_W;
+    const uint32_t color = unitBody(g, q, BOOT_RUN, ms);
+    dotText(g, LABEL, q.x + (q.w - LABEL_W) / 2, q.y + (q.h - DOT_H * DOT_TALL) / 2, color, DOT_TALL);
+  } else if (full) {
+    std::string code = "WIFI:T:WPA;S:" + s.ssid + ";P:" + s.pass + ";;";
+    if (s.phone) code = "http://192.168.4.1/";
+    drawQr(g, code);
+    revealQr(g, s.reveal);
   }
-  std::string code = "WIFI:T:WPA;S:" + ssid + ";P:" + pass + ";;";
-  const char* step = "1/2 スマホで読む";
-  if (phone) { code = "http://192.168.4.1/"; step = "2/2 設定を入力"; }
-  drawQr(g, code);
+  seg14::text(g, l.title.x, l.title.y, l.title.w, l.title.h, l.title.pitch, TITLE, TITLE_CELLS, ON, OFF);
+
+  BootItem connect{"CONNECT", "STANDBY", BOOT_WAIT}, config{"CONFIG", "STANDBY", BOOT_WAIT};
+  if (!s.scanning) connect = {"CONNECT", "WAITING", BOOT_RUN};
+  if (s.phone) {
+    connect = {"CONNECT", "LINKED", BOOT_OK};
+    config = {"CONFIG", "WAITING", BOOT_RUN};
+  }
+  Rect unit = l.unit;
+  for (const BootItem* item : {&connect, &config}) {
+    if (s.closing > 0) closeUnit(g, unit, colorIf(item->state == BOOT_OK, ON, MID), s.closing);
+    else unitRow(g, unit, *item, ms);
+    unit.y += l.unitPitch;
+  }
+  if (s.closing > 0) return;
 
   // 画面を暗くしても読めるよう、文字は明るい色のみ
-  PortalLayout l = WIDE;
-  if (T) l = TALL;
-  g.setTextDatum(lgfx::top_left);
-  const auto line = [&](int y, uint32_t c, const std::string& t) { g.setTextColor(c); g.drawString(t.c_str(), l.text.x, y); };
-  const int y = l.text.y;
-  line(y, AMBER, step);
-  if (phone) {
-    line(y + LINE1, WHITE, "開かなければ");
-    line(y + LINE2, WHITE, "このQRを読む");
-    line(y + ADDRESS, ON, "192.168.4.1");
-  } else if (T) {
-    line(y + LINE1, WHITE, ssid);
-    line(y + LINE2, WHITE, "PW " + pass);
+  const int x = l.text.x, y = l.text.y;
+  const auto line = [&](int dy, uint32_t color, const char* text) {
+    g.setFont(&font16);
+    g.setTextDatum(lgfx::top_left);
+    g.setTextColor(color);
+    g.drawString(text, x, y + dy);
+  };
+  if (s.scanning) { line(0, AMBER, "Wi-Fiを検索中"); return; }
+  if (s.phone) {
+    line(0, AMBER, "設定を入力");
+    dotText(g, "HTTP://192.168.4.1", x, y + l.line2, WHITE, DOT_TALL);
+    line(l.line3, WHITE, "QRからも開けます");
   } else {
-    line(y + LINE1, WHITE, ssid.substr(0, SSID_CHARS));
-    if (ssid.size() > SSID_CHARS) line(y + LINE2, WHITE, ssid.substr(SSID_CHARS));
-    line(y + LINE3, WHITE, "PW " + pass);
+    line(0, AMBER, "スマホでQRを読む");
+    dotText(g, "SSID " + s.ssid, x, y + l.line2, WHITE, DOT_TALL);
+    dotText(g, "PASS " + s.pass, x, y + l.line3, WHITE, DOT_TALL);
   }
-  line(l.hintY, ON, l.hint);
-  if (canCancel) line(l.hintY + HINT_LINE, ON, "長押し:中止");
+  line(l.hint1, ON, "タップ:明るさ");
+  if (s.canCancel) line(l.hint2, ON, "長押し:中止");
 }
 }  // namespace ui

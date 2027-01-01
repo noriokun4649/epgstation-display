@@ -13,7 +13,9 @@ constexpr const char* PAGE_NAMES[PAGE_COUNT] = {"前面", "予約", "録画済�
 // 左右スワイプで回る画面の数。設定は上スワイプ専用
 constexpr int SWIPE_COUNT = PAGE_COUNT - 1;
 // 一覧にない画面
-constexpr int MENU = PAGE_COUNT, WEB = PAGE_COUNT + 1, UPDATE = PAGE_COUNT + 2;
+constexpr int MENU = PAGE_COUNT, WEB = PAGE_COUNT + 1, UPDATE = PAGE_COUNT + 2, INFO = PAGE_COUNT + 3, RESET = PAGE_COUNT + 4,
+              CERTIFICATION = PAGE_COUNT + 5;
+constexpr int INFO_COUNT = 24, INFO_CERTIFICATION = 2;  // 本体の情報の項目数と、技適の項目の位置
 enum Button { B_NONE, B_PHONE, B_ROTATE, B_BRIGHT, B_SCROLL, B_UPDATE };
 
 enum Key { KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_OK, KEY_BACK, KEY_COUNT };
@@ -52,9 +54,12 @@ struct View {
   int backTop = 0, backShift = 0;  // 戻る画面の一覧の位置
   int top = 0;       // 一覧の先頭行
   int shift = 0;     // 先頭行が上に隠れている量 (px)
+  bool confirming = false;  // 初期化の確認中
+  bool scrolled = false;  // 開いた後に一覧を送ったか
   Glide glide;
   static constexpr int WIDE_ROWS = 3;
   int rows = WIDE_ROWS;  // 一覧の1画面の件数。向きに合わせて設定
+  int band = BAND_GR;  // 放送中の一覧で選んだ種類
   int item = -1;     // 手動で選んだ番組。録画中、視聴中の順の通し番号 (-1 = 自動切替)
   void turn(int d) {
     const int i = order(page);
@@ -64,13 +69,24 @@ struct View {
   // 左右スワイプでの順番。対象外の画面はSWIPE_COUNT
   static int order(int p) { return std::find(PAGE_ORDER, PAGE_ORDER + SWIPE_COUNT, p) - PAGE_ORDER; }
   // メニューや設定を閉じて、元の画面を表示
-  void close() { open(back); top = backTop; shift = backShift; }
+  void close() {
+    open(back);
+    top = backTop;
+    shift = backShift;
+    scrolled = top > 0 || shift > 0;
+  }
   // 上下スワイプ (d: 1 = 下から上、-1 = 上から下)。メニューと設定は、開いたときと逆向きで終了
   // 一覧の途中ではスクロール、画面の端からは常に設定かメニュー
+  // 送った後の一覧では、勢い余って開くのを防ぐため、画面の端からのみ
   void swipe(int d, const State& s, bool edge) {
     if (page == MENU) { if (d > 0) close(); return; }
-    if (page == SETTINGS || page == WEB || page == UPDATE) { if (d < 0) close(); return; }
+    if (page == INFO && !edge && canScroll(d, s)) { scroll(d, s); return; }
+    if (page == SETTINGS || page == WEB || page == UPDATE || page == INFO || page == RESET || page == CERTIFICATION) {
+      if (d < 0 && (edge || !scrolled)) close();
+      return;
+    }
     if (canScroll(d, s) && !edge) scroll(d, s);
+    else if (scrolled && !edge) return;
     else if (d > 0) open(SETTINGS);
     else open(MENU);
   }
@@ -82,6 +98,7 @@ struct View {
   bool drag(int px, const State& s, int rowH) {
     const int last = std::max(listSize(s) - rows, 0) * rowH, to = top * rowH + shift + px;
     const int at = std::min(std::max(to, 0), last);
+    scrolled = true;
     top = at / rowH;
     shift = at % rowH;
     return at == to;
@@ -89,9 +106,22 @@ struct View {
   int listSize(const State& s) const {
     if (page == RESERVES) return s.reserves.size();
     if (page == RECORDED) return s.recorded.size();
-    if (page == ONAIR) return s.onAir.size();
+    if (page == ONAIR) return s.onAir[shownBand(s)].size();
     if (page == STATUS) return s.disks.size();
+    if (page == INFO) return INFO_COUNT;
     return 0;
+  }
+  // 表示する放送の種類。選んだ種類に番組がなければ、番組のある最初の種類
+  int shownBand(const State& s) const {
+    if (!s.onAir[band].empty()) return band;
+    for (int i = 0; i < BAND_COUNT; ++i) if (!s.onAir[i].empty()) return i;
+    return band;
+  }
+  void selectBand(int next) {
+    band = next;
+    top = shift = 0;
+    scrolled = false;
+    glide = Glide();
   }
   void scroll(int d, const State& s) {
     if (page == FRONT) { step(d, s); return; }
@@ -99,6 +129,7 @@ struct View {
     // 上に戻るときは、隠れている先頭行も1行分
     if (d < 0 && shift > 0) ++top;
     shift = 0;
+    scrolled = true;
     glide = Glide();
     top += d * rows;
     if (top > last) top = last;
@@ -116,6 +147,7 @@ struct View {
     if (order(page) < SWIPE_COUNT) { back = page; backTop = top; backShift = shift; }
     page = p;
     top = shift = 0;
+    scrolled = confirming = false;
     glide = Glide();
     cursor = -1;
   }

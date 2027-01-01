@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <driver/gpio.h>
 #include <functional>
+#include <vector>
 #include "../device/board.h"
 #include "../model/shared.h"
 #include "../model/stamp.h"
@@ -29,6 +30,45 @@ inline void setFast(bool fast) {
   if (getCpuFrequencyMhz() != mhz) setCpuFrequencyMhz(mhz);
 }
 
+// 1行分の画素の照合値 (FNV-1aを32ビット単位で計算)
+inline uint32_t rowHash(const uint32_t* data, size_t words) {
+  constexpr uint32_t BASIS = 2166136261u, PRIME = 16777619u;
+  uint32_t hash = BASIS;
+  for (size_t i = 0; i < words; ++i) hash = (hash ^ data[i]) * PRIME;
+  return hash;
+}
+
+// 液晶への転送。前回から変わった行だけを送り、一定の間隔で全体を更新
+inline std::vector<uint32_t> shownRows;  // 液晶に出ている行の照合値。空なら全体を転送
+inline void present() {
+  constexpr uint32_t REFRESH_MS = 10000;
+  constexpr int NO_ROW = -1;
+  static uint32_t refreshedAt = 0;
+  const uint32_t now = millis();
+  const int height = canvas.height();
+  const size_t words = canvas.bufferLength() / sizeof(uint32_t) / height;
+  const uint32_t* row = (const uint32_t*)canvas.getBuffer();
+  const bool all = shownRows.empty() || now - refreshedAt > REFRESH_MS;
+  if (all) { shownRows.resize(height); refreshedAt = now; }
+  int from = NO_ROW;  // 送る範囲の最初の行
+  const auto send = [&](int end) {
+    if (from == NO_ROW) return;
+    lcd.setClipRect(0, from, canvas.width(), end - from);
+    canvas.pushSprite(0, 0);
+    from = NO_ROW;
+  };
+  lcd.startWrite();
+  for (int y = 0; y < height; ++y, row += words) {
+    const uint32_t hash = rowHash(row, words);
+    if (!all && hash == shownRows[y]) { send(y); continue; }
+    shownRows[y] = hash;
+    if (from == NO_ROW) from = y;
+  }
+  send(height);
+  lcd.clearClipRect();
+  lcd.endWrite();
+}
+
 // 1文字ずつ点灯し、全部点いてからmsの間表示
 inline void show(const char* msg, uint32_t ms) {
   constexpr uint32_t DELAY_MS = 250, STEP_MS = 130;
@@ -44,7 +84,7 @@ inline void show(const char* msg, uint32_t ms) {
     const uint32_t now = millis();
     glow.begin(now);
     ui::message(canvas, msg);
-    canvas.pushSprite(0, 0);
+    present();
     if (!settledAt && glow.settled()) settledAt = stamp(now);
   }
   glow.delayMs = delayMs;
@@ -56,6 +96,7 @@ inline bool applyRotation() {
   touch.rot = cfg.rot;
   lcd.setRotation(cfg.rot);
   canvas.deleteSprite();
+  shownRows.clear();
   return canvas.createSprite(lcd.width(), lcd.height()) != nullptr;
 }
 
@@ -64,7 +105,7 @@ inline void animate(uint32_t ms, const std::function<void(float)>& draw) {
   const uint32_t start = millis();
   for (uint32_t t = 0; t < ms; t = millis() - start) {
     draw((float)t / ms);
-    canvas.pushSprite(0, 0);
+    present();
   }
 }
 

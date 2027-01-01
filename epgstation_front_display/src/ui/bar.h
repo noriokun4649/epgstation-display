@@ -5,13 +5,29 @@
 #include <cmath>
 #include <cstdint>
 #include "base.h"
+#include "seg14.h"
 
 namespace ui {
+constexpr int BAR_PITCH = 7, BAR_CELL_W = 5;  // バーの1マスの間隔と幅
+
 // restは、pより先の部分の色
 inline void bar(LGFX_Sprite& g, int x, int y, int w, int h, float p, uint32_t color, uint32_t rest = OFF) {
-  constexpr int PITCH = 7, CELL_W = 5;
-  const int n = w / PITCH, lit = (int)std::lround(p * n);
-  for (int i = 0; i < n; ++i) g.fillRect(x + i * PITCH, y, CELL_W, h, colorIf(i < lit, color, rest));
+  const int n = w / BAR_PITCH, lit = (int)std::lround(p * n);
+  for (int i = 0; i < n; ++i) g.fillRect(x + i * BAR_PITCH, y, BAR_CELL_W, h, colorIf(i < lit, color, rest));
+}
+
+// バーのfromからto (0〜1) までを、繰り返し走る光。後ろほど暗い尾付き
+inline void scanBar(LGFX_Sprite& g, int x, int y, int w, int h, float from, float to, uint32_t color, uint32_t ms) {
+  constexpr int TAIL = 5;
+  constexpr uint32_t CELL_MS = 45;
+  const int n = w / BAR_PITCH, first = std::lround(from * n), count = (int)std::lround(to * n) - first;
+  if (count <= 0) return;
+  const int head = ms / CELL_MS % (count + TAIL);
+  for (int i = 0; i < TAIL; ++i) {
+    const int cell = head - i;
+    if (cell < 0 || cell >= count) continue;
+    g.fillRect(x + (first + cell) * BAR_PITCH, y, BAR_CELL_W, h, seg14::mix(color, OFF, (float)i / TAIL));
+  }
 }
 
 // 値まで伸びるバーの動き。idはバーごとの番号。画面に出たときは0から、値が大きく変わったときは今の長さから

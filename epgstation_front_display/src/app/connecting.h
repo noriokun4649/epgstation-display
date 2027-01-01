@@ -8,17 +8,17 @@ class Connecting {
   enum Step { WIFI, TIME, EPG, COMPLETE, DONE };
   int step_ = WIFI;
   uint32_t since_ = 0;
-  bool wifi_ = false, epgOk_ = false, loaded_ = false, timeKnown_ = false, started_ = false;
+  bool wifi_ = false, epgOk_ = false, loaded_ = false, timeReady_ = false, timeKnown_ = false, started_ = false;
 
   bool finished(bool timeOk) const {
     if (step_ == WIFI) return wifi_;
-    if (step_ == TIME) return timeOk || loaded_;  // 時刻が合わないまま続行した場合を含む
+    if (step_ == TIME) return timeOk || timeReady_;
     return loaded_;
   }
 
  public:
   // 通信タスクから受け取った直後の状態の記録
-  void receive(const State& s) { wifi_ = s.wifi; epgOk_ = s.epgOk; loaded_ = s.loaded; }
+  void receive(const State& s) { wifi_ = s.wifi; epgOk_ = s.epgOk; loaded_ = s.loaded; timeReady_ = s.timeReady; }
 
   // 表示中の段階に合わせたsの書き換え。段階が進んだときだけtrue
   bool apply(State& s, bool timeOk, uint32_t ms) {
